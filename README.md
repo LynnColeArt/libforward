@@ -1,0 +1,31 @@
+# Scoundrill Godot renderer extraction
+
+Extract Godot's Forward+ renderer into an independently built, tested library
+with a small C ABI usable from Zig. The repository name intentionally follows
+`scoundrill-gadot-extraction`.
+
+**Status: bootstrap and engineering handoff. No standalone renderer has been
+implemented yet.** This is a larger extraction project, not a trimmed Godot
+application, a LibGodot wrapper presented as an extraction, or a full Zig port.
+
+## Target boundary
+
+- Our host owns application state, UI, stage hierarchy, animation and persistence.
+- The renderer owns GPU resources, rendering instances, cameras, lights, visibility,
+  shading, shadows and frame execution.
+- The public ABI uses plain data and opaque handles, without exposing Godot types.
+- Godot's application SceneTree is outside the target library. Internal rendering
+  scenarios, culling structures and frame-pass organization can remain.
+- Retained engine support dependencies must be explicitly listed and justified.
+
+Start with [the engineering handoff](docs/ENGINEERING_HANDOFF.md).
+The upstream source pin is in [upstream.json](upstream.json).
+
+The related Menchie Maker/Cerebus viewport experiment is available locally in
+`../cerebus/experiments/godot_viewport/`, at Cerebus commit
+`93a75c2ed00567a75c5f7a3c5f441853c5175435`. Its reports are behavioral and
+performance references, not automatically reusable source for this repository.
+No character models, private project files or training data are included here.
+
+New project material is MIT licensed. Godot and its retained third-party code
+keep their original notices; see [third-party information](THIRD_PARTY.md).

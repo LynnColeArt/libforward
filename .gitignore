@@ -1,0 +1,15 @@
+# Upstream checkouts and generated output
+/upstream/
+/vendor/godot/
+/build/
+/out/
+/bin/
+/cache/
+.zig-cache/
+zig-out/
+.godot/
+__pycache__/
+*.cerb
+*.vrm
+*.npz
+*.core
