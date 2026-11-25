@@ -4,8 +4,8 @@ Extract Godot's Forward+ renderer into an independently built, tested library
 with a small C ABI usable from Zig. The repository name intentionally follows
 `scoundrill-gadot-extraction`.
 
-**Status: stock Forward+ reference verified on Vulkan. The first source cuts
-compile, and the standalone renderer link is in progress.**
+**Status: standalone Forward+ draws an offscreen triangle. The separate stock
+reference is ready for scene parity testing.**
 
 ## Target boundary
 
@@ -17,6 +17,7 @@ compile, and the standalone renderer link is in progress.**
   scenarios, culling structures and frame-pass organization can remain.
 - Retained engine support dependencies must be explicitly listed and justified.
 
+Build the [standalone Forward+ library and C host](docs/STANDALONE.md).
 Run the [stock reference and extraction checks](docs/FIRST_BUILD.md).
 See the [engineering handoff](docs/ENGINEERING_HANDOFF.md) for the target boundary.
 The [Forward+ dependency audit](docs/FORWARD_PLUS_DEPENDENCY_AUDIT.md) traces

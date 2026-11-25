@@ -1,8 +1,9 @@
 # Forward+ reference and extraction checks
 
 Milestone A is runnable. The first extraction patches compile against the pin.
-Milestone B still requires a standalone renderer library that renders the
-reference scene on hardware.
+The [standalone library](STANDALONE.md) now draws a smoke-test triangle.
+Milestone B still requires running the stock reference scene through that
+library and comparing the captures.
 
 ## Run the stock scene
 
@@ -107,6 +108,7 @@ patches have been compiled and inspected for these dependencies. The stock
 reference renders with the official unpatched executable, and the patched
 compositor still needs runtime parity testing.
 
-The next standalone link needs the explicit core bootstrap, cache-directory
-policy and a native host that assembles the offscreen view. The linked renderer, Zig ABI, incremental GPU updates and
+The native host now assembles a minimal offscreen view. Its first smoke test
+uses synchronous readback and in-memory shader compilation. The stock fixture
+comparison, application integration, incremental GPU updates, persistent cache policy and
 presentation qualification remain open.
