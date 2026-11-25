@@ -41,6 +41,68 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_shutdown(void);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_get_adapter(scoundrill_rd *device,
     scoundrill_rd_adapter *out);
 
+typedef uint64_t scoundrill_resource;
+
+typedef struct scoundrill_position {
+    float x, y, z;
+} scoundrill_position;
+
+typedef struct scoundrill_vertex {
+    scoundrill_position position;
+    float u, v;
+} scoundrill_vertex;
+
+typedef struct scoundrill_frame_stats {
+    uint64_t gpu_time_ns;
+    uint64_t texture_bytes;
+    uint64_t buffer_bytes;
+    uint64_t texture_patch_bytes;
+} scoundrill_frame_stats;
+
+/* One persistent view per device. Resize invalidates its previous frame. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_open(scoundrill_rd *device,
+    uint32_t width, uint32_t height);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_close(scoundrill_rd *device);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_resize(scoundrill_rd *device,
+    uint32_t width, uint32_t height);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho(scoundrill_rd *device,
+    float size, float near_clip, float far_clip, scoundrill_position position);
+/* Optional stats measure the GPU scene commands and device-owned memory.
+ * Texture patch bytes count input payload staged since the previous render. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_render(scoundrill_rd *device,
+    double delta_seconds, scoundrill_frame_stats *stats);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_read_rgba8(scoundrill_rd *device,
+    uint8_t *pixels, size_t capacity);
+
+/* Input buffers are borrowed only during the call. Textures have one RGBA8 mip with top-left origin.
+ * Stride is bytes between rows, and length includes any supplied row padding. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_texture_create(scoundrill_rd *device,
+    uint32_t width, uint32_t height, const uint8_t *pixels, size_t stride, size_t length,
+    scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_texture_patch(scoundrill_rd *device,
+    scoundrill_resource texture, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+    const uint8_t *pixels, size_t stride, size_t length);
+
+/* The material samples RGBA8 as sRGB color, using nearest filtering. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_create_unlit(scoundrill_rd *device,
+    scoundrill_resource texture, scoundrill_resource *out);
+
+/* Indexed triangles have clockwise front faces. Edits preserve UVs and indices. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create(scoundrill_rd *device,
+    const scoundrill_vertex *vertices, uint32_t vertex_count, const uint32_t *indices,
+    uint32_t index_count, scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_positions(scoundrill_rd *device,
+    scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions, uint32_t count);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_create(scoundrill_rd *device,
+    scoundrill_resource mesh, scoundrill_resource material, scoundrill_position position,
+    scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_position(scoundrill_rd *device,
+    scoundrill_resource instance, scoundrill_position position);
+
+/* Referenced resources return BUSY. Closing the scene invalidates all its handles. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_resource_destroy(scoundrill_rd *device,
+    scoundrill_resource resource);
+
 /* Compile a built-in GLSL compute shader through Godot's runtime compiler. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_check_shader_compiler(scoundrill_rd *device);
 

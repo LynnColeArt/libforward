@@ -1,6 +1,7 @@
 #include "scoundrill_rd.h"
 
 #include "forward_probe.h"
+#include "rd_internal.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -119,6 +120,12 @@ scoundrill_rd_result check_device(scoundrill_rd *device) {
 
 } // namespace
 
+std::unique_lock<std::mutex> lock_device(scoundrill_rd *device, scoundrill_rd_result &status) {
+    std::unique_lock lock(api_mutex);
+    status = check_device(device);
+    return lock;
+}
+
 struct scoundrill_rd {
     // Volk's loader must outlive the Vulkan context and device.
     struct LoaderLifetime {
@@ -172,6 +179,7 @@ scoundrill_rd_result scoundrill_rd_destroy(scoundrill_rd *device) {
     if (status != SCOUNDRILL_RD_OK) {
         return status;
     }
+    close_editing_scene();
     delete device;
     active_device = nullptr;
     return SCOUNDRILL_RD_OK;
@@ -197,14 +205,20 @@ scoundrill_rd_result scoundrill_rd_draw_probe(scoundrill_rd *device, uint8_t *pi
     }
     std::lock_guard lock(api_mutex);
     const auto status = check_device(device);
-    return status == SCOUNDRILL_RD_OK ? draw_forward_probe(pixels) : status;
+    if (status != SCOUNDRILL_RD_OK) {
+        return status;
+    }
+    return editing_scene_active() ? SCOUNDRILL_RD_BUSY : draw_forward_probe(pixels);
 }
 
 scoundrill_rd_result scoundrill_rd_draw_reference(scoundrill_rd *device,
         const uint8_t *fixture, size_t length, uint8_t *baseline, uint8_t *edited, size_t capacity) {
     std::lock_guard lock(api_mutex);
     const auto status = check_device(device);
-    return status == SCOUNDRILL_RD_OK ? draw_reference(fixture, length, baseline, edited, capacity) : status;
+    if (status != SCOUNDRILL_RD_OK) {
+        return status;
+    }
+    return editing_scene_active() ? SCOUNDRILL_RD_BUSY : draw_reference(fixture, length, baseline, edited, capacity);
 }
 
 scoundrill_rd_result scoundrill_rd_get_adapter(scoundrill_rd *device, scoundrill_rd_adapter *out) {

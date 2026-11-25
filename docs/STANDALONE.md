@@ -69,8 +69,61 @@ host checked the same triangle through the C header.
 
 The triangle isolates geometry submission, culling, shader compilation and
 the frame path. The [reference comparison](FIRST_BUILD.md#compare-the-extracted-renderer)
-also verifies the 640 × 640 baseline and edited PBR frames. The C ABI currently
-covers bootstrap and diagnostics. Its fixture replay entry point accepts the
-trusted, version-pinned stock harness output. General scene resource editing,
-application Zig integration, GPU image handoff and presentation are
-subsequent work.
+also verifies the 640 × 640 baseline and edited PBR frames. Its fixture
+replay entry point accepts the trusted, version-pinned stock harness output.
+
+## Persistent editing API
+
+Open one scene per device on the owner thread. The scene owns a viewport,
+orthographic camera, and the mesh, texture, material and instance handles.
+Destroy instances before their mesh and material, and materials before their
+textures. Destroying a referenced resource returns `BUSY`. Closing the scene
+or destroying its device invalidates all scene handles.
+
+The editable surface supports indexed clockwise triangles, float32
+positions and UVs. Position updates write a contiguous vertex range and
+recompute the mesh bounds for all its instances. The material samples a
+single opaque unlit sRGB texture with nearest filtering. Texture input is
+one RGBA8 mip, with an explicit row stride. A dirty rectangle uploads only
+its packed texels to a temporary transfer texture and queues a Vulkan copy
+into the persistent texture before drawing. This path does not maintain mipmaps.
+
+The host sets width and height when it opens or resizes the scene. A resize
+recreates the view buffers and invalidates the previous frame while keeping
+the camera and scene resources. Rendering currently submits and waits on the
+calling thread. Optional RGBA8 readback copies the completed frame into a
+caller-owned buffer. A frame stats pointer requests GPU timestamps and the
+device's texture and buffer byte counts. Patch payload bytes are counted
+since the previous render call.
+
+Build the Zig editing host against the same library:
+
+```sh
+zig build-exe standalone/edit_smoke.zig -I standalone -L "$renderer_out" \
+  -lscoundrill_renderer -lc -rpath "$renderer_out" \
+  -femit-bin="$renderer_out/edit-smoke"
+env -u DISPLAY -u WAYLAND_DISPLAY "$renderer_out/edit-smoke"
+```
+
+The RTX 4070 test changed an 8 × 8 region of a 32 × 32 texture using 256
+payload bytes and checked the resulting 1,600 changed pixels. It checked
+invalid ranges, stale and referenced handles, culling after mesh edits,
+retained resources after resizing, and a burst of 40 edits on the same handles.
+
+### Resolution measurements
+
+The Zig host measures 24 frames after eight warmup frames at each size.
+The table reports the GPU timestamp interval for the unlit textured quad and
+RenderingDevice's own texture and buffer allocations. Readback is outside
+the timed interval. These figures characterize this fixture on an RTX 4070
+with NVIDIA 580.196.07. Larger PBR workloads and high-DPI presentation still
+need qualification.
+
+| Output | Median GPU time | p95 GPU time | Textures | Buffers |
+| --- | ---: | ---: | ---: | ---: |
+| 640 × 640 | 0.042 ms | 0.044 ms | 9.38 MiB | 7.80 MiB |
+| 1280 × 720 | 0.059 ms | 0.060 ms | 20.32 MiB | 13.51 MiB |
+| 1920 × 1080 | 0.103 ms | 0.110 ms | 43.76 MiB | 25.81 MiB |
+
+General PBR material and lighting controls, normals and tangents in the
+editing API, skinning, morphs, GPU image handoff and presentation remain open.

@@ -60,7 +60,7 @@ def build(source, output, scons, jobs, log):
                     if entry["file"] == "servers/rendering/rendering_device.cpp")
     bootstrap_objects = []
     bootstrap_commands = []
-    for name in ("rd", "forward_probe"):
+    for name in ("rd", "forward_probe", "editing"):
         wrapper = output / f"{name}.o"
         compiler = shlex.split(template["command"])
         compiler[compiler.index(template["file"])] = str(standalone / f"{name}.cpp")

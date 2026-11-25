@@ -1,0 +1,283 @@
+#ifndef SCOUNDRILL_FORWARD_SESSION_H
+#define SCOUNDRILL_FORWARD_SESSION_H
+
+#include "scoundrill_rd.h"
+
+#include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/image.h"
+#include "core/object/message_queue.h"
+#include "core/os/os.h"
+#include "drivers/png/image_loader_png.h"
+#include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+#include "servers/rendering/renderer_scene_cull.h"
+#include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/shader_types.h"
+#include "servers/rendering/storage/render_scene_buffers.h"
+
+#include <cstring>
+
+class ForwardSession {
+public:
+    explicit ForwardSession(Vector2i dimensions) {
+        png_loader.instantiate();
+        RS::register_renderer_defaults();
+        ProjectSettings::get_singleton()->set_setting(
+            "rendering/shader_compiler/shader_cache/enabled", false);
+        OS::get_singleton()->set_current_rendering_method("forward_plus", OS::RENDERING_SOURCE_DEFAULT);
+
+        scene = memnew(RendererSceneCull);
+        RSG::scene = scene;
+        RSG::camera_attributes = memnew(RendererCameraAttributes);
+        compositor = memnew(RendererCompositorRD);
+        RSG::rasterizer = compositor;
+        RSG::utilities = compositor->get_utilities();
+        compositor->initialize();
+        RSG::light_storage = compositor->get_light_storage();
+        RSG::material_storage = compositor->get_material_storage();
+        RSG::mesh_storage = compositor->get_mesh_storage();
+        RSG::particles_storage = compositor->get_particles_storage();
+        RSG::texture_storage = compositor->get_texture_storage();
+        RSG::gi = compositor->get_gi();
+        RSG::fog = compositor->get_fog();
+        scene->set_scene_render(compositor->get_scene());
+
+        target = RSG::texture_storage->render_target_create();
+        shadows = RSG::light_storage->shadow_atlas_create();
+        scenario = scene->scenario_allocate();
+        scene->scenario_initialize(scenario);
+        camera = scene->camera_allocate();
+        scene->camera_initialize(camera);
+
+        resize(dimensions);
+    }
+
+    void resize(Vector2i dimensions) {
+        if (dimensions == size) {
+            return;
+        }
+        buffers.unref();
+        size = dimensions;
+        history = RenderViewHistory();
+        RSG::texture_storage->render_target_set_size(target, size.x, size.y, 1);
+        buffers = scene->render_buffers_create();
+        RenderSceneBuffersConfiguration config;
+        config.set_render_target(target);
+        config.set_target_size(size);
+        config.set_internal_size(size);
+        config.set_view_count(1);
+        buffers->configure(&config);
+    }
+
+    ~ForwardSession() {
+        for (const RID &id : instances) {
+            scene->free(id);
+        }
+        for (const RID &id : lights) {
+            RSG::light_storage->light_free(id);
+        }
+        for (const RID &id : meshes) {
+            RSG::mesh_storage->mesh_free(id);
+        }
+        for (const RID &id : materials) {
+            RSG::material_storage->material_free(id);
+        }
+        for (const RID &id : shaders) {
+            RSG::material_storage->shader_free(id);
+        }
+        for (const RID &id : textures) {
+            RSG::texture_storage->texture_free(id);
+        }
+        for (const RID &id : texture_backing) {
+            RD::get_singleton()->free_rid(id);
+        }
+        scene->free(camera);
+        scene->free(scenario);
+        if (environment.is_valid()) {
+            scene->free(environment);
+        }
+        buffers.unref();
+        RSG::light_storage->shadow_atlas_free(shadows);
+        RSG::texture_storage->render_target_free(target);
+        memdelete(scene);
+        compositor->finalize();
+        memdelete(compositor);
+        memdelete(RSG::camera_attributes);
+        RSG::scene = nullptr;
+        RSG::rasterizer = nullptr;
+        RSG::utilities = nullptr;
+        RSG::light_storage = nullptr;
+        RSG::material_storage = nullptr;
+        RSG::mesh_storage = nullptr;
+        RSG::particles_storage = nullptr;
+        RSG::texture_storage = nullptr;
+        RSG::gi = nullptr;
+        RSG::fog = nullptr;
+        RSG::camera_attributes = nullptr;
+    }
+
+    RID add_material(const String &code, RID *out_shader = nullptr) {
+        const RID shader = RSG::material_storage->shader_allocate();
+        shaders.push_back(shader);
+        if (out_shader) {
+            *out_shader = shader;
+        }
+        RSG::material_storage->shader_initialize(shader);
+        RSG::material_storage->shader_set_code(shader, code);
+        const RID material = RSG::material_storage->material_allocate();
+        materials.push_back(material);
+        RSG::material_storage->material_initialize(material);
+        RSG::material_storage->material_set_shader(material, shader);
+        return material;
+    }
+
+    RID add_mesh(const RenderingServerTypes::SurfaceData &surface) {
+        const RID mesh = RSG::mesh_storage->mesh_allocate();
+        meshes.push_back(mesh);
+        RSG::mesh_storage->mesh_initialize(mesh);
+        RSG::mesh_storage->mesh_add_surface(mesh, surface);
+        return mesh;
+    }
+
+    RID add_instance(RID base, const Transform3D &pose) {
+        const RID id = scene->instance_allocate();
+        instances.push_back(id);
+        scene->instance_initialize(id);
+        scene->instance_set_base(id, base);
+        scene->instance_set_scenario(id, scenario);
+        scene->instance_set_transform(id, pose);
+        return id;
+    }
+
+    RID attach_texture(RID backing) {
+        const RID texture = RSG::texture_storage->texture_allocate();
+        RSG::texture_storage->texture_rd_initialize(texture, backing);
+        textures.push_back(texture);
+        texture_backing.push_back(backing);
+        return texture;
+    }
+
+    void remove_texture(RID texture, RID backing) {
+        RSG::texture_storage->texture_free(texture);
+        RD::get_singleton()->free_rid(backing);
+        textures.erase(texture);
+        texture_backing.erase(backing);
+    }
+
+    void remove_mesh(RID mesh) {
+        RSG::mesh_storage->mesh_free(mesh);
+        meshes.erase(mesh);
+    }
+
+    void remove_material(RID material, RID shader) {
+        RSG::material_storage->material_free(material);
+        RSG::material_storage->shader_free(shader);
+        materials.erase(material);
+        shaders.erase(shader);
+    }
+
+    void remove_instance(RID instance) {
+        scene->free(instance);
+        instances.erase(instance);
+    }
+
+    void set_instance_material(RID instance, RID material) {
+        scene->instance_geometry_set_material_override(instance, material);
+    }
+
+    void set_instance_position(RID instance, const Vector3 &position) {
+        scene->instance_set_transform(instance, Transform3D(Basis(), position));
+    }
+
+    Vector2i dimensions() const { return size; }
+
+    void set_camera(float width, float near_clip, float far_clip, const Transform3D &pose) {
+        scene->camera_set_orthogonal(camera, width, near_clip, far_clip);
+        scene->camera_set_transform(camera, pose);
+    }
+
+    void add_environment(const Dictionary &settings) {
+        environment = scene->environment_allocate();
+        scene->environment_initialize(environment);
+        scene->environment_set_background(environment, RSE::ENV_BG_COLOR);
+        scene->environment_set_bg_color(environment, settings["background"]);
+        scene->environment_set_ambient_light(environment, settings["ambient"],
+            RSE::ENV_AMBIENT_SOURCE_COLOR, settings["ambient_energy"], 0.0f, RSE::ENV_REFLECTION_SOURCE_BG);
+        scene->environment_set_tonemap(environment, RSE::ENV_TONE_MAPPER_LINEAR,
+            settings["exposure"], settings["white"]);
+        scene->scenario_set_environment(scenario, environment);
+    }
+
+    void add_light(const Dictionary &settings) {
+        const String kind = settings["kind"];
+        RID light;
+        if (kind == "directional") {
+            light = RSG::light_storage->directional_light_allocate();
+            RSG::light_storage->directional_light_initialize(light);
+        } else {
+            light = RSG::light_storage->spot_light_allocate();
+            RSG::light_storage->spot_light_initialize(light);
+            RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_RANGE, settings["range"]);
+            RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_SPOT_ANGLE, settings["angle"]);
+        }
+        lights.push_back(light);
+        RSG::light_storage->light_set_shadow(light, settings["shadow"]);
+        RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_ENERGY, settings["energy"]);
+        add_instance(light, settings["pose"]);
+    }
+
+    static constexpr char measure_begin[] = "scoundrill scene begin";
+    static constexpr char measure_end[] = "scoundrill scene end";
+
+    void frame(double step, const Color &clear, bool measure = false) {
+        Ref<RefCounted> mono;
+        compositor->begin_frame(step);
+        if (measure) {
+            RD::get_singleton()->capture_timestamp(measure_begin);
+        }
+        scene->update();
+        RSG::particles_storage->update_particles();
+        scene->render_probes();
+        RSG::texture_storage->render_target_set_as_unused(target);
+        RSG::texture_storage->render_target_request_clear(target, clear);
+        scene->render_camera(buffers, camera, scenario, target, Size2(size), 0,
+            1.0f / size.x, shadows, mono, 1.0f, history, false);
+        MessageQueue::get_singleton()->flush();
+        if (measure) {
+            RD::get_singleton()->capture_timestamp(measure_end);
+        }
+        compositor->end_frame(false);
+        scene->update_visibility_notifiers();
+        Engine::get_singleton()->increment_frames_drawn();
+    }
+
+    scoundrill_rd_result capture(uint8_t *pixels) {
+        Ref<Image> image = RSG::texture_storage->texture_2d_get(
+            RSG::texture_storage->render_target_get_texture(target));
+        if (image.is_null() || image->get_size() != size) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        image->convert(Image::FORMAT_RGBA8);
+        const auto data = image->get_data();
+        if (data.size() != int64_t(size.x) * size.y * 4) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        std::memcpy(pixels, data.ptr(), data.size());
+        return SCOUNDRILL_RD_OK;
+    }
+
+    scoundrill_rd_result replay(const Dictionary &data, uint8_t *baseline, uint8_t *edited);
+
+private:
+    Vector2i size;
+    ShaderTypes shader_types;
+    Ref<ImageLoaderPNG> png_loader;
+    RendererSceneCull *scene;
+    RendererCompositorRD *compositor;
+    RID target, shadows, scenario, camera, environment;
+    LocalVector<RID> instances, lights, meshes, materials, shaders, textures, texture_backing;
+    Ref<RenderSceneBuffers> buffers;
+    RenderViewHistory history;
+};
+
+#endif

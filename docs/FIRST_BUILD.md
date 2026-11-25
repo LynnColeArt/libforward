@@ -69,9 +69,9 @@ requires exact RGB equality on the test machine.
 On an RTX 4070 with NVIDIA 580.196.07, both frames matched all 409,600 pixels
 with a maximum channel error of zero. Repeated stock captures matched as well.
 The two paths used the same persistent mesh and texture resources for the edit.
-The texture update uploaded the complete texture after changing its 16 × 16
-rectangle. Region-sized GPU uploads still need a dedicated implementation and
-test. The comparison checks this fixed scene and resolution.
+The parity fixture uploads the complete texture after changing its 16 × 16
+rectangle. The [persistent editing API](STANDALONE.md#persistent-editing-api)
+has a separate test for region-sized GPU uploads. The comparison checks this fixed scene and resolution.
 
 
 ## Run the native Vulkan bootstrap
@@ -137,5 +137,4 @@ runs through the patched compositor.
 
 The native host now assembles a minimal offscreen view. Its first smoke test
 uses synchronous readback and in-memory shader compilation. Application
-integration, dirty-region GPU uploads, persistent cache policy and presentation
-qualification remain open.
+integration, persistent cache policy and presentation qualification remain open.
