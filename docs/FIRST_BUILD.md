@@ -46,33 +46,42 @@ all RGBA bytes. The local device has no surface of its own and borrows the
 stock application's Vulkan context. The `local_rd.sync_wait_ms` values apply
 to that clear probe. They do not measure the Forward+ view.
 
-## Compare the extracted renderer
+## Compare the public ABI with stock Godot
 
-Build the [standalone library](STANDALONE.md), run the stock reference above,
-and install Pillow in the Python environment running the comparison.
-Set `renderer_out` to the standalone build directory and run:
+Build the [standalone library](STANDALONE.md), run the stock reference above
+and install Pillow in the Python environment running the comparison. Set
+`renderer_out` to the standalone build directory:
 
 ```sh
+zig build-exe tests/reference/public_host.zig -I standalone -L "$renderer_out" \
+  -lscoundrill_renderer -lc -rpath "$renderer_out" \
+  -femit-bin="$renderer_out/public-host"
 parity_out=$(mktemp -d /tmp/scoundrill-reference-parity.XXXXXX)
 python3 tests/reference/compare.py --stock "$ref_out" \
-  --library "$renderer_out/libscoundrill_renderer.so" --output "$parity_out"
+  --zig-host "$renderer_out/public-host" --output "$parity_out"
 ```
 
-The stock harness emits `fixture.variant` with the actual packed mesh buffers,
-RGBA8 textures, shader code and parameters, scene transforms and edit. The
-standalone host replays those inputs on the same hardware adapter and checks
-the tile vertex, attribute and index buffers before and after the edit. It
-captures the 640 × 640 RGB8 output before presentation. The runner checks the
-stock input hashes and writes both extracted images and a per-frame report. It
-requires exact RGB equality on the test machine.
+The stock harness emits `scene.json` with float32 positions, normals,
+tangents and UVs, indices, RGBA8 textures, shader sources and uniforms,
+lighting, transforms and the edit. The Zig host builds the scene through
+the public C resource API. It changes one vertex and a 16 × 16 texture region
+through persistent handles, then updates the instance bounds and camera.
+That edit stages 1,024 texture bytes. The host checks that later scalar and
+color uniform edits and the allocation of positional shadow slots each
+change the output.
 
-On an RTX 4070 with NVIDIA 580.196.07, both frames matched all 409,600 pixels
-with a maximum channel error of zero. Repeated stock captures matched as well.
-The two paths used the same persistent mesh and texture resources for the edit.
-The parity fixture uploads the complete texture after changing its 16 × 16
-rectangle. The [persistent editing API](STANDALONE.md#persistent-editing-api)
-has a separate test for region-sized GPU uploads. The comparison checks this fixed scene and resolution.
+The comparison verifies source and capture hashes and requires the same
+hardware adapter. It writes an RGB8 comparison report, the two standalone
+640 × 640 captures, and a standalone 1080p capture. Both 640 × 640 frames
+matched all 409,600 pixels with a maximum channel error of zero on the
+RTX 4070 with NVIDIA 580.196.07. The stock captures retained their original
+hashes when the receiver's color and roughness became live uniforms.
 
+The original diagnostic route remains available through
+`compare.py --library "$renderer_out/libscoundrill_renderer.so"` in place of
+`--zig-host`. It reads `fixture.variant` and checks the packed tile vertex,
+attribute and index buffers around the edit. The stock diagnostic updates
+the full texture. The public Zig path stages and copies the dirty rectangle.
 
 ## Run the native Vulkan bootstrap
 

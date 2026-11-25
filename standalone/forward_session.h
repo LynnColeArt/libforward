@@ -185,8 +185,12 @@ public:
         scene->instance_geometry_set_material_override(instance, material);
     }
 
-    void set_instance_position(RID instance, const Vector3 &position) {
-        scene->instance_set_transform(instance, Transform3D(Basis(), position));
+    void set_instance_transform(RID instance, const Transform3D &pose) {
+        scene->instance_set_transform(instance, pose);
+    }
+
+    void set_instance_bounds(RID instance, const AABB &bounds) {
+        scene->instance_set_custom_aabb(instance, bounds);
     }
 
     Vector2i dimensions() const { return size; }
@@ -196,34 +200,56 @@ public:
         scene->camera_set_transform(camera, pose);
     }
 
-    void add_environment(const Dictionary &settings) {
-        environment = scene->environment_allocate();
-        scene->environment_initialize(environment);
+    void set_environment(const Color &background, const Color &ambient, float ambient_energy,
+            float exposure, float white) {
+        if (!environment.is_valid()) {
+            environment = scene->environment_allocate();
+            scene->environment_initialize(environment);
+            scene->scenario_set_environment(scenario, environment);
+        }
         scene->environment_set_background(environment, RSE::ENV_BG_COLOR);
-        scene->environment_set_bg_color(environment, settings["background"]);
-        scene->environment_set_ambient_light(environment, settings["ambient"],
-            RSE::ENV_AMBIENT_SOURCE_COLOR, settings["ambient_energy"], 0.0f, RSE::ENV_REFLECTION_SOURCE_BG);
-        scene->environment_set_tonemap(environment, RSE::ENV_TONE_MAPPER_LINEAR,
-            settings["exposure"], settings["white"]);
-        scene->scenario_set_environment(scenario, environment);
+        scene->environment_set_bg_color(environment, background);
+        scene->environment_set_ambient_light(environment, ambient,
+            RSE::ENV_AMBIENT_SOURCE_COLOR, ambient_energy, 0.0f, RSE::ENV_REFLECTION_SOURCE_BG);
+        scene->environment_set_tonemap(environment, RSE::ENV_TONE_MAPPER_LINEAR, exposure, white);
     }
 
-    void add_light(const Dictionary &settings) {
-        const String kind = settings["kind"];
+    void set_shadow_atlas(int dimension, bool depth_16) {
+        RSG::light_storage->shadow_atlas_set_size(shadows, dimension, depth_16);
+    }
+
+    void set_shadow_quadrant(int quadrant, int slots) {
+        RSG::light_storage->shadow_atlas_set_quadrant_subdivision(shadows, quadrant, slots);
+    }
+
+    RID add_light(bool directional) {
         RID light;
-        if (kind == "directional") {
+        if (directional) {
             light = RSG::light_storage->directional_light_allocate();
             RSG::light_storage->directional_light_initialize(light);
         } else {
             light = RSG::light_storage->spot_light_allocate();
             RSG::light_storage->spot_light_initialize(light);
-            RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_RANGE, settings["range"]);
-            RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_SPOT_ANGLE, settings["angle"]);
         }
         lights.push_back(light);
-        RSG::light_storage->light_set_shadow(light, settings["shadow"]);
-        RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_ENERGY, settings["energy"]);
-        add_instance(light, settings["pose"]);
+        return light;
+    }
+
+    void remove_light(RID light, RID instance) {
+        remove_instance(instance);
+        RSG::light_storage->light_free(light);
+        lights.erase(light);
+    }
+
+    void set_light(RID light, bool directional, bool shadow, float energy,
+            const Color &color, float range, float angle) {
+        RSG::light_storage->light_set_color(light, color);
+        RSG::light_storage->light_set_shadow(light, shadow);
+        RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_ENERGY, energy);
+        if (!directional) {
+            RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_RANGE, range);
+            RSG::light_storage->light_set_param(light, RSE::LIGHT_PARAM_SPOT_ANGLE, angle);
+        }
     }
 
     static constexpr char measure_begin[] = "scoundrill scene begin";

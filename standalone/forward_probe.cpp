@@ -52,6 +52,12 @@ scoundrill_rd_result ForwardSession::replay(const Dictionary &data, uint8_t *bas
             }
             RSG::material_storage->material_set_param(material, StringName(*key), textures[slot]);
         }
+        for (const char *group : {"floats", "colors"}) {
+            const Dictionary values = item.get(group, Dictionary());
+            for (const Variant *key = values.next(nullptr); key; key = values.next(key)) {
+                RSG::material_storage->material_set_param(material, StringName(*key), values[*key]);
+            }
+        }
     }
     const Array mesh_data = data["meshes"];
     for (const Variant &entry : mesh_data) {
@@ -84,12 +90,20 @@ scoundrill_rd_result ForwardSession::replay(const Dictionary &data, uint8_t *bas
     }
     const Array light_data = data["lights"];
     for (const Variant &entry : light_data) {
-        add_light(entry);
+        const Dictionary settings = entry;
+        const String kind = settings["kind"];
+        const bool directional = kind == "directional";
+        const RID light = add_light(directional);
+        set_light(light, directional, settings["shadow"], settings["energy"], Color(1, 1, 1),
+            settings.get("range", 0.0f), settings.get("angle", 0.0f));
+        add_instance(light, settings["pose"]);
     }
-    add_environment(data["environment"]);
+    const Dictionary environment_data = data["environment"];
+    set_environment(environment_data["background"], environment_data["ambient"],
+        environment_data["ambient_energy"], environment_data["exposure"], environment_data["white"]);
     const Dictionary camera_data = data["camera"];
     set_camera(camera_data["size"], camera_data["near"], camera_data["far"], camera_data["pose"]);
-    RSG::light_storage->shadow_atlas_set_size(shadows, data["shadow_atlas_size"], data["shadow_atlas_16_bits"]);
+    set_shadow_atlas(data["shadow_atlas_size"], data["shadow_atlas_16_bits"]);
 
     const Dictionary edit = data["edit"];
     const int texture = edit["texture"];

@@ -23,7 +23,7 @@ struct Texture {
 
 struct Material {
     RID id, shader;
-    Handle texture = 0;
+    HashMap<StringName, Handle> texture_bindings;
     uint32_t users = 0;
 };
 
@@ -38,6 +38,11 @@ struct Instance {
     Handle mesh = 0, material = 0;
 };
 
+struct Light {
+    RID light, instance;
+    scoundrill_light_kind kind;
+};
+
 Handle next_handle = 1;
 
 RenderingDevice &gpu() {
@@ -50,6 +55,37 @@ bool finite_position(scoundrill_position position) {
 
 Vector3 vector(scoundrill_position position) {
     return {position.x, position.y, position.z};
+}
+
+bool finite_color(scoundrill_color color) {
+    return std::isfinite(color.r) && std::isfinite(color.g) &&
+        std::isfinite(color.b) && std::isfinite(color.a);
+}
+
+Color to_color(scoundrill_color color) {
+    return {color.r, color.g, color.b, color.a};
+}
+
+bool finite_pose(const scoundrill_transform &pose) {
+    return finite_position(pose.x_axis) && finite_position(pose.y_axis) &&
+        finite_position(pose.z_axis) && finite_position(pose.origin);
+}
+
+Transform3D to_pose(const scoundrill_transform &pose) {
+    return {Basis(vector(pose.x_axis), vector(pose.y_axis), vector(pose.z_axis)), vector(pose.origin)};
+}
+
+bool valid_light(const scoundrill_light *light) {
+    if (!light || !finite_pose(light->pose) || !finite_color(light->color) ||
+            !std::isfinite(light->energy) || light->shadows > 1) {
+        return false;
+    }
+    if (light->kind == SCOUNDRILL_LIGHT_DIRECTIONAL) {
+        return true;
+    }
+    return light->kind == SCOUNDRILL_LIGHT_SPOT && std::isfinite(light->range) && light->range > 0 &&
+        std::isfinite(light->spot_angle_degrees) && light->spot_angle_degrees > 0 &&
+        light->spot_angle_degrees < 180;
 }
 
 AABB bounds(const LocalVector<scoundrill_position> &positions) {
@@ -155,40 +191,94 @@ public:
         return SCOUNDRILL_RD_OK;
     }
 
-    Result create_material(Handle texture_id, Handle *out) {
+    Result create_material(Handle texture, Handle *out) {
         if (!out) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         *out = 0;
-        Texture *texture = textures.getptr(texture_id);
-        if (!texture) {
+        if (!textures.has(texture)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const auto status = create_shader(material_code, sizeof(material_code) - 1, out);
+        return status == SCOUNDRILL_RD_OK ? bind_texture(*out, "base_color", texture) : status;
+    }
+
+    Result create_shader(const char *source, size_t length, Handle *out) {
+        if (!out) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        *out = 0;
+        if (!source || !length || length > size_t(std::numeric_limits<int>::max()) ||
+                std::memchr(source, 0, length)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const String code = String::utf8(source, length);
+        if (ShaderLanguage::get_shader_type(code) != "spatial") {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         Material material;
-        material.id = view.add_material(material_code, &material.shader);
-        material.texture = texture_id;
-        RSG::material_storage->material_set_param(material.id, "base_color", texture->view);
-        ++texture->users;
+        material.id = view.add_material(code, &material.shader);
+        const auto *data = RendererRD::MaterialStorage::get_singleton()->material_get_shader_data(material.id);
+        if (!data || !data->get_native_shader_and_version().second.is_valid()) {
+            view.remove_material(material.id, material.shader);
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
         *out = next_handle++;
         materials.insert(*out, material);
         return SCOUNDRILL_RD_OK;
     }
 
-    Result create_mesh(const scoundrill_vertex *vertices, uint32_t count, const uint32_t *indices,
+    Result bind_texture(Handle id, const char *uniform, Handle texture_id) {
+        Material *material = materials.getptr(id);
+        Texture *texture = textures.getptr(texture_id);
+        if (!material || !uniform || !*uniform || (texture_id && !texture)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const StringName name(uniform);
+        clear_texture_binding(*material, name);
+        if (texture) {
+            ++texture->users;
+            material->texture_bindings.insert(name, texture_id);
+        }
+        RSG::material_storage->material_set_param(material->id, name, texture ? texture->view : RID());
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result set_parameter(Handle id, const char *uniform, const Variant &value) {
+        Material *material = materials.getptr(id);
+        if (!material || !uniform || !*uniform) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const StringName name(uniform);
+        clear_texture_binding(*material, name);
+        RSG::material_storage->material_set_param(material->id, name, value);
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result create_mesh(const scoundrill_vertex *vertices, const scoundrill_position *normals,
+            const scoundrill_tangent *tangents, uint32_t count, const uint32_t *indices,
             uint32_t index_count, Handle *out) {
         if (!out) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         *out = 0;
         static_assert(sizeof(scoundrill_position) == 3 * sizeof(float));
-        constexpr size_t max_region_offset = std::numeric_limits<int>::max();
-        if (!vertices || count < 3 || count > max_region_offset / sizeof(scoundrill_position) ||
-                !indices || !index_count || index_count % 3 != 0) {
+        constexpr uint32_t max_bytes = std::numeric_limits<int>::max();
+        const bool shaded = normals && tangents;
+        const uint32_t vertex_bytes = shaded ? 20 : 12;
+        if (!vertices || count < 3 || count > max_bytes / vertex_bytes ||
+                !indices || !index_count || index_count % 3 != 0 ||
+                index_count > max_bytes / sizeof(uint32_t) || bool(normals) != bool(tangents)) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         for (uint32_t i = 0; i < count; ++i) {
             if (!finite_position(vertices[i].position) ||
                     !std::isfinite(vertices[i].u) || !std::isfinite(vertices[i].v)) {
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            }
+            if (shaded && (!finite_position(normals[i]) || vector(normals[i]).is_zero_approx() ||
+                    !finite_position(tangents[i].direction) || vector(tangents[i].direction).is_zero_approx() ||
+                    (tangents[i].handedness != 1 && tangents[i].handedness != -1))) {
                 return SCOUNDRILL_RD_INVALID_ARGUMENT;
             }
         }
@@ -200,35 +290,55 @@ public:
 
         Mesh mesh;
         mesh.positions.resize(count);
-        RenderingServerTypes::SurfaceData surface;
-        surface.primitive = RSE::PRIMITIVE_TRIANGLES;
-        surface.format = RSE::ARRAY_FORMAT_VERTEX | RSE::ARRAY_FORMAT_TEX_UV | RSE::ARRAY_FORMAT_INDEX |
-            RSE::ARRAY_FLAG_FORMAT_CURRENT_VERSION | RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE;
-        surface.vertex_count = count;
-        surface.index_count = index_count;
-        surface.vertex_data.resize(size_t(count) * sizeof(scoundrill_position));
-        surface.attribute_data.resize(size_t(count) * 2 * sizeof(float));
-        uint8_t *vertex_data = surface.vertex_data.ptrw();
-        uint8_t *uv_data = surface.attribute_data.ptrw();
+        PackedVector3Array positions;
+        PackedVector2Array uv;
+        PackedVector3Array normal_data;
+        PackedFloat32Array tangent_data;
+        PackedInt32Array index_data;
+        positions.resize(count);
+        uv.resize(count);
+        index_data.resize(index_count);
+        if (shaded) {
+            normal_data.resize(count);
+            tangent_data.resize(size_t(count) * 4);
+        }
+        auto *position_out = positions.ptrw();
+        auto *uv_out = uv.ptrw();
+        auto *normal_out = normal_data.ptrw();
+        auto *tangent_out = tangent_data.ptrw();
+        auto *index_out = index_data.ptrw();
         for (uint32_t i = 0; i < count; ++i) {
             const auto &vertex = vertices[i];
             mesh.positions[i] = vertex.position;
-            std::memcpy(vertex_data + i * sizeof(vertex.position), &vertex.position, sizeof(vertex.position));
-            const float uv[] = {vertex.u, vertex.v};
-            std::memcpy(uv_data + i * sizeof(uv), uv, sizeof(uv));
-        }
-        if (count <= 65536) {
-            surface.index_data.resize(size_t(index_count) * sizeof(uint16_t));
-            uint8_t *index_data = surface.index_data.ptrw();
-            for (uint32_t i = 0; i < index_count; ++i) {
-                const uint16_t index = static_cast<uint16_t>(indices[i]);
-                std::memcpy(index_data + i * sizeof(index), &index, sizeof(index));
+            position_out[i] = vector(vertex.position);
+            uv_out[i] = Vector2(vertex.u, vertex.v);
+            if (shaded) {
+                normal_out[i] = vector(normals[i]);
+                const auto &tangent = tangents[i];
+                tangent_out[i * 4] = tangent.direction.x;
+                tangent_out[i * 4 + 1] = tangent.direction.y;
+                tangent_out[i * 4 + 2] = tangent.direction.z;
+                tangent_out[i * 4 + 3] = tangent.handedness;
             }
-        } else {
-            surface.index_data.resize(size_t(index_count) * sizeof(uint32_t));
-            std::memcpy(surface.index_data.ptrw(), indices, surface.index_data.size());
         }
-        surface.aabb = bounds(mesh.positions);
+        for (uint32_t i = 0; i < index_count; ++i) {
+            index_out[i] = indices[i];
+        }
+
+        Array arrays;
+        arrays.resize(RSE::ARRAY_MAX);
+        arrays[RSE::ARRAY_VERTEX] = positions;
+        arrays[RSE::ARRAY_TEX_UV] = uv;
+        arrays[RSE::ARRAY_INDEX] = index_data;
+        if (shaded) {
+            arrays[RSE::ARRAY_NORMAL] = normal_data;
+            arrays[RSE::ARRAY_TANGENT] = tangent_data;
+        }
+        RenderingServerTypes::SurfaceData surface;
+        if (RS::pack_surface_from_arrays(&surface, RSE::PRIMITIVE_TRIANGLES, arrays,
+                Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) != OK) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
         mesh.id = view.add_mesh(surface);
         if (RSG::mesh_storage->mesh_get_surface_count(mesh.id) != 1) {
             view.remove_mesh(mesh.id);
@@ -283,7 +393,81 @@ public:
         if (!instance || !finite_position(position)) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
-        view.set_instance_position(instance->id, vector(position));
+        view.set_instance_transform(instance->id, Transform3D(Basis(), vector(position)));
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result set_transform(Handle id, const scoundrill_transform *pose) {
+        const Instance *instance = instances.getptr(id);
+        if (!instance || !pose || !finite_pose(*pose)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        view.set_instance_transform(instance->id, to_pose(*pose));
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result set_bounds(Handle id, scoundrill_position minimum, scoundrill_position extent) {
+        const Instance *instance = instances.getptr(id);
+        if (!instance || !finite_position(minimum) || !finite_position(extent) ||
+                extent.x < 0 || extent.y < 0 || extent.z < 0) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        view.set_instance_bounds(instance->id, AABB(vector(minimum), vector(extent)));
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result environment(const scoundrill_environment *settings) {
+        if (!settings || !finite_color(settings->background) || !finite_color(settings->ambient) ||
+                !std::isfinite(settings->ambient_energy) || settings->ambient_energy < 0 ||
+                !std::isfinite(settings->exposure) || settings->exposure <= 0 ||
+                !std::isfinite(settings->white) || settings->white <= 0) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        view.set_environment(to_color(settings->background), to_color(settings->ambient),
+            settings->ambient_energy, settings->exposure, settings->white);
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result shadow_atlas(uint32_t size, uint32_t depth_16) {
+        if (depth_16 > 1 || (size && ((size & (size - 1)) || !valid_view_size(size, size)))) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        view.set_shadow_atlas(size, depth_16);
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result shadow_quadrant(uint32_t quadrant, uint32_t slots) {
+        if (quadrant >= 4 || slots >= 16384) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        view.set_shadow_quadrant(quadrant, slots);
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result create_light(const scoundrill_light *settings, Handle *out) {
+        if (!out) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        *out = 0;
+        if (!valid_light(settings)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const bool directional = settings->kind == SCOUNDRILL_LIGHT_DIRECTIONAL;
+        const RID light = view.add_light(directional);
+        apply_light(light, *settings);
+        const RID instance = view.add_instance(light, to_pose(settings->pose));
+        *out = next_handle++;
+        lights.insert(*out, Light{light, instance, settings->kind});
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result update_light(Handle id, const scoundrill_light *settings) {
+        const Light *light = lights.getptr(id);
+        if (!light || !valid_light(settings) || light->kind != settings->kind) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        apply_light(light->light, *settings);
+        view.set_instance_transform(light->instance, to_pose(settings->pose));
         return SCOUNDRILL_RD_OK;
     }
 
@@ -305,7 +489,9 @@ public:
                 return SCOUNDRILL_RD_BUSY;
             }
             view.remove_material(material->id, material->shader);
-            --textures.getptr(material->texture)->users;
+            for (const auto &binding : material->texture_bindings) {
+                --textures.getptr(binding.value)->users;
+            }
             materials.erase(id);
         } else if (const Texture *texture = textures.getptr(id)) {
             if (texture->users) {
@@ -314,6 +500,9 @@ public:
             flush_updates();
             view.remove_texture(texture->view, texture->backing);
             textures.erase(id);
+        } else if (const Light *light = lights.getptr(id)) {
+            view.remove_light(light->light, light->instance);
+            lights.erase(id);
         } else {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
@@ -381,9 +570,22 @@ private:
     HashMap<Handle, Material> materials;
     HashMap<Handle, Mesh> meshes;
     HashMap<Handle, Instance> instances;
+    HashMap<Handle, Light> lights;
     LocalVector<RID> staging_textures;
     bool has_frame = false;
     uint64_t patch_bytes = 0;
+
+    void clear_texture_binding(Material &material, const StringName &name) {
+        if (const Handle *previous = material.texture_bindings.getptr(name)) {
+            --textures.getptr(*previous)->users;
+            material.texture_bindings.erase(name);
+        }
+    }
+
+    void apply_light(RID id, const scoundrill_light &settings) {
+        view.set_light(id, settings.kind == SCOUNDRILL_LIGHT_DIRECTIONAL, settings.shadows,
+            settings.energy, to_color(settings.color), settings.range, settings.spot_angle_degrees);
+    }
 
     void release_staging() {
         for (const RID &texture : staging_textures) {
@@ -489,7 +691,7 @@ Result scoundrill_rd_material_create_unlit(scoundrill_rd *device, Handle texture
 Result scoundrill_rd_mesh_create(scoundrill_rd *device, const scoundrill_vertex *vertices,
         uint32_t vertex_count, const uint32_t *indices, uint32_t index_count, Handle *out) {
     return edit(device, [&](EditingScene &scene) {
-        return scene.create_mesh(vertices, vertex_count, indices, index_count, out);
+        return scene.create_mesh(vertices, nullptr, nullptr, vertex_count, indices, index_count, out);
     });
 }
 
@@ -510,4 +712,71 @@ Result scoundrill_rd_instance_set_position(scoundrill_rd *device, Handle instanc
 
 Result scoundrill_rd_resource_destroy(scoundrill_rd *device, Handle resource) {
     return edit(device, [&](EditingScene &scene) { return scene.destroy(resource); });
+}
+
+Result scoundrill_rd_scene_set_environment(scoundrill_rd *device, const scoundrill_environment *settings) {
+    return edit(device, [&](EditingScene &scene) { return scene.environment(settings); });
+}
+
+Result scoundrill_rd_scene_set_shadow_atlas(scoundrill_rd *device, uint32_t size, uint32_t use_16_bits) {
+    return edit(device, [&](EditingScene &scene) { return scene.shadow_atlas(size, use_16_bits); });
+}
+
+Result scoundrill_rd_scene_set_shadow_quadrant(scoundrill_rd *device, uint32_t quadrant, uint32_t slots) {
+    return edit(device, [&](EditingScene &scene) { return scene.shadow_quadrant(quadrant, slots); });
+}
+
+Result scoundrill_rd_light_create(scoundrill_rd *device, const scoundrill_light *settings, Handle *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.create_light(settings, out); });
+}
+
+Result scoundrill_rd_light_update(scoundrill_rd *device, Handle light, const scoundrill_light *settings) {
+    return edit(device, [&](EditingScene &scene) { return scene.update_light(light, settings); });
+}
+
+Result scoundrill_rd_material_create_spatial(scoundrill_rd *device, const char *source,
+        size_t length, Handle *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.create_shader(source, length, out); });
+}
+
+Result scoundrill_rd_material_set_texture(scoundrill_rd *device, Handle material,
+        const char *uniform, Handle texture) {
+    return edit(device, [&](EditingScene &scene) { return scene.bind_texture(material, uniform, texture); });
+}
+
+Result scoundrill_rd_material_set_float(scoundrill_rd *device, Handle material,
+        const char *uniform, float value) {
+    if (!std::isfinite(value)) {
+        return SCOUNDRILL_RD_INVALID_ARGUMENT;
+    }
+    return edit(device, [&](EditingScene &scene) { return scene.set_parameter(material, uniform, value); });
+}
+
+Result scoundrill_rd_material_set_color(scoundrill_rd *device, Handle material,
+        const char *uniform, scoundrill_color value) {
+    if (!finite_color(value)) {
+        return SCOUNDRILL_RD_INVALID_ARGUMENT;
+    }
+    return edit(device, [&](EditingScene &scene) { return scene.set_parameter(material, uniform, to_color(value)); });
+}
+
+Result scoundrill_rd_mesh_create_shaded(scoundrill_rd *device, const scoundrill_vertex *vertices,
+        const scoundrill_position *normals, const scoundrill_tangent *tangents, uint32_t vertex_count,
+        const uint32_t *indices, uint32_t index_count, Handle *out) {
+    if (!normals || !tangents) {
+        return SCOUNDRILL_RD_INVALID_ARGUMENT;
+    }
+    return edit(device, [&](EditingScene &scene) {
+        return scene.create_mesh(vertices, normals, tangents, vertex_count, indices, index_count, out);
+    });
+}
+
+Result scoundrill_rd_instance_set_transform(scoundrill_rd *device, Handle instance,
+        const scoundrill_transform *transform) {
+    return edit(device, [&](EditingScene &scene) { return scene.set_transform(instance, transform); });
+}
+
+Result scoundrill_rd_instance_set_bounds(scoundrill_rd *device, Handle instance,
+        scoundrill_position minimum, scoundrill_position extent) {
+    return edit(device, [&](EditingScene &scene) { return scene.set_bounds(instance, minimum, extent); });
 }

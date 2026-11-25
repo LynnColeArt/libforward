@@ -4,9 +4,9 @@ Extract Godot's Forward+ renderer into an independently built, tested library
 with a small C ABI usable from Zig. The repository name intentionally follows
 `scoundrill-gadot-extraction`.
 
-**Status: standalone Forward+ matches the stock PBR reference at 640 × 640.
-The Zig editing host verifies persistent resources, dirty texture uploads
-and host-controlled viewport sizing through 1920 × 1080 on the RTX 4070.**
+**Status: the Zig host recreates the stock PBR reference through the public C
+ABI and matches both 640 × 640 captures pixel for pixel on the RTX 4070.
+The same scene runs at 720p and 1080p.**
 
 ## Target boundary
 

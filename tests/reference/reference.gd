@@ -40,9 +40,11 @@ void fragment() {
 """
 const RECEIVER_SHADER := """
 shader_type spatial;
+uniform vec4 receiver_color : source_color, color_conversion_disabled = vec4(0.34, 0.35, 0.37, 1.0);
+uniform float receiver_roughness = 0.88;
 void fragment() {
-    ALBEDO = vec3(0.34, 0.35, 0.37);
-    ROUGHNESS = 0.88;
+    ALBEDO = receiver_color.rgb;
+    ROUGHNESS = receiver_roughness;
 }
 """
 
@@ -55,6 +57,7 @@ var tile_mesh: RID
 var base_texture: RID
 var base_image: Image
 var tile_arrays: Array
+var public_meshes := []
 var material_ids := {}
 var mesh_ids := {}
 var instance_ids := {}
@@ -106,8 +109,9 @@ func mesh_from(arrays: Array, surface_material: RID) -> RID:
     RenderingServer.mesh_add_surface_from_arrays(mesh, RenderingServer.PRIMITIVE_TRIANGLES,
         arrays, [], {}, RenderingServer.ARRAY_FLAG_USE_DYNAMIC_UPDATE)
     RenderingServer.mesh_surface_set_material(mesh, 0, surface_material)
-    mesh_ids[mesh] = {"slot": fixture.meshes.size(), "material": material_ids[surface_material]}
+    mesh_ids[mesh] = {"slot": fixture.meshes.size(), "material": material_ids[surface_material], "arrays": arrays}
     fixture.meshes.append({})
+    public_meshes.append({})
     return mesh
 
 
@@ -201,7 +205,13 @@ func setup_fixture() -> void:
     RenderingServer.camera_set_orthogonal(camera, fixture.camera.size, fixture.camera.near, fixture.camera.far)
     RenderingServer.camera_set_transform(camera, camera_pose)
 
-    instance(mesh_from(quad(4.1, 3.6), material(RECEIVER_SHADER)), Vector3(0, 0, -0.40))
+    var receiver := material(RECEIVER_SHADER)
+    var receiver_color := Color(0.34, 0.35, 0.37)
+    RenderingServer.material_set_param(receiver, &"receiver_color", receiver_color)
+    RenderingServer.material_set_param(receiver, &"receiver_roughness", 0.88)
+    fixture.materials[material_ids[receiver]].colors = {"receiver_color": receiver_color}
+    fixture.materials[material_ids[receiver]].floats = {"receiver_roughness": 0.88}
+    instance(mesh_from(quad(4.1, 3.6), receiver), Vector3(0, 0, -0.40))
     make_tile()
     instance(mesh_from(quad(0.93, 1.06), material(CUTOUT_SHADER)), Vector3(0.98, 0.56, 0.48))
     instance(mesh_from(quad(1.15, 0.79), material(BLEND_SHADER)), Vector3(0.67, -0.58, 0.64))
@@ -266,12 +276,68 @@ func edit_fixture() -> void:
         "pose": tile_pose, "camera": camera_pose}
 
 
+func vector_data(value: Vector3) -> Array:
+    return [value.x, value.y, value.z]
+
+
+func color_data(value: Color) -> Array:
+    return [value.r, value.g, value.b, value.a]
+
+
+func pose_data(value: Transform3D) -> Array:
+    return [vector_data(value.basis.x), vector_data(value.basis.y),
+        vector_data(value.basis.z), vector_data(value.origin)]
+
+
 func record_surfaces() -> void:
     for mesh: RID in mesh_ids:
         var mapping: Dictionary = mesh_ids[mesh]
         var surface := RenderingServer.mesh_get_surface(mesh, 0)
         surface["material"] = mapping.material
         fixture.meshes[mapping.slot] = surface
+        var arrays: Array = mapping.arrays
+        var positions := Array(arrays[RenderingServer.ARRAY_VERTEX]).map(vector_data)
+        var normals := Array(arrays[RenderingServer.ARRAY_NORMAL]).map(vector_data)
+        var uv := Array(arrays[RenderingServer.ARRAY_TEX_UV]).map(func(point: Vector2) -> Array:
+            return [point.x, point.y])
+        public_meshes[mapping.slot] = {"material": mapping.material, "positions": positions,
+            "normals": normals, "uv": uv, "tangents": Array(arrays[RenderingServer.ARRAY_TANGENT]),
+            "indices": Array(arrays[RenderingServer.ARRAY_INDEX])}
+
+
+func save_public_fixture(path: String) -> Error:
+    var data := fixture.duplicate(true)
+    data.size = [SIZE, SIZE]
+    data.meshes = public_meshes
+    for settings: Dictionary in data.materials:
+        if settings.has("colors"):
+            for name: String in settings.colors:
+                settings.colors[name] = color_data(settings.colors[name])
+    for texture: Dictionary in data.textures:
+        texture.size = [texture.size.x, texture.size.y]
+        texture.rgba = Marshalls.raw_to_base64(texture.rgba)
+    for object: Dictionary in data.instances:
+        object.pose = pose_data(object.pose)
+    for light: Dictionary in data.lights:
+        light.pose = pose_data(light.pose)
+        light.color = color_data(Color.WHITE)
+    data.camera.pose = pose_data(data.camera.pose)
+    data.environment.background = color_data(data.environment.background)
+    data.environment.ambient = color_data(data.environment.ambient)
+    var rect: Rect2i = data.edit.rect
+    data.edit.rect = [rect.position.x, rect.position.y, rect.size.x, rect.size.y]
+    var color: Color = data.edit.color
+    data.edit.color = [color.r8, color.g8, color.b8, color.a8]
+    data.edit.vertices = vector_data(tile_arrays[RenderingServer.ARRAY_VERTEX][0])
+    data.edit.bounds = [vector_data(data.edit.bounds.position), vector_data(data.edit.bounds.size)]
+    data.edit.pose = pose_data(data.edit.pose)
+    data.edit.camera = pose_data(data.edit.camera)
+    var file := FileAccess.open(path, FileAccess.WRITE)
+    if file == null:
+        return FileAccess.get_open_error()
+    file.store_string(JSON.stringify(data, "", true, true))
+    return file.get_error()
+
 
 
 
@@ -384,6 +450,9 @@ func run() -> void:
         return
     replay.store_buffer(var_to_bytes(fixture))
     replay.close()
+    if save_public_fixture(args[0].path_join("scene.json")) != OK:
+        finish(1)
+        return
     var local_rd := local_device_probe()
     if local_rd.is_empty():
         push_error("Local Vulkan RenderingDevice clear/readback failed")

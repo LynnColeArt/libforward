@@ -6,6 +6,7 @@ import ctypes as c
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from PIL import Image
@@ -57,6 +58,34 @@ def render(library, fixture, size, stock_adapter):
     return [Image.frombytes("RGBA", size, bytes(rgba)).convert("RGB") for rgba in (baseline, edited)]
 
 
+def render_zig(host, source, output, size, adapter, expected_hash):
+    scene = source / "scene.json"
+    if hashlib.sha256(scene.read_bytes()).hexdigest() != expected_hash:
+        raise SystemExit("public scene hash does not match the stock report")
+    env = os.environ.copy()
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    log_path = output / "zig.log"
+    try:
+        with log_path.open("w") as log:
+            subprocess.run([host, scene, output, adapter], env=env, stdout=log,
+                           stderr=subprocess.STDOUT, check=True, timeout=180)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"Zig host failed ({error}); see {log_path}") from None
+    if "ERROR:" in log_path.read_text():
+        raise SystemExit(f"renderer logged an error in {log_path}")
+    captures = [load_rgba(output / name, size) for name in ("baseline.rgba", "edited.rgba")]
+    load_rgba(output / "1080p.rgba", (1920, 1080)).save(output / "1080p.png")
+    return captures
+
+
+def load_rgba(path, size):
+    rgba = path.read_bytes()
+    if len(rgba) != size[0] * size[1] * 4:
+        raise SystemExit(f"incorrect RGBA buffer size in {path}")
+    return Image.frombytes("RGBA", size, rgba).convert("RGB")
+
+
 def compare(stock, extracted):
     if stock.size != extracted.size:
         raise SystemExit(f"image size mismatch {stock.size} vs {extracted.size}")
@@ -80,7 +109,9 @@ def compare(stock, extracted):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stock", type=Path, required=True)
-    parser.add_argument("--library", type=Path, required=True)
+    renderer = parser.add_mutually_exclusive_group(required=True)
+    renderer.add_argument("--library", type=Path, help="Use the packed-fixture diagnostic")
+    renderer.add_argument("--zig-host", type=Path, help="Use only the public scene ABI")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     source = args.stock.resolve(strict=True)
@@ -89,15 +120,21 @@ def main():
     if any(output.iterdir()):
         parser.error("--output must be empty")
     report = json.loads((source / "report.json").read_text())
-    fixture = (source / "fixture.variant").read_bytes()
-    fixture_hash = hashlib.sha256(fixture).hexdigest()
-    if fixture_hash != report["fixture_sha256"]:
-        raise SystemExit("fixture hash does not match the stock report")
     for name, expected in report["capture_sha256"].items():
         if hashlib.sha256((source / name).read_bytes()).hexdigest() != expected:
             raise SystemExit(f"stock capture hash does not match the report for {name}")
     size = tuple(report["capture"]["size"])
-    extracted = render(args.library.resolve(strict=True), fixture, size, report["adapter"])
+    if args.zig_host:
+        input_hash = {"scene_sha256": report["scene_sha256"]}
+        extracted = render_zig(args.zig_host.resolve(strict=True), source, output,
+                               size, report["adapter"], report["scene_sha256"])
+    else:
+        fixture = (source / "fixture.variant").read_bytes()
+        fixture_hash = hashlib.sha256(fixture).hexdigest()
+        if fixture_hash != report["fixture_sha256"]:
+            raise SystemExit("fixture hash does not match the stock report")
+        input_hash = {"fixture_sha256": fixture_hash}
+        extracted = render(args.library.resolve(strict=True), fixture, size, report["adapter"])
     results = {}
     for name, image in zip(("baseline.png", "edited.png"), extracted):
         image.save(output / name)
@@ -105,8 +142,9 @@ def main():
             results[name] = compare(stock.convert("RGB"), image)
     path = output / "comparison.json"
     path.write_text(json.dumps({
-        "adapter": report["adapter"], "size": size, "fixture_sha256": fixture_hash,
+        "adapter": report["adapter"], "size": size, **input_hash,
         "stock": str(source), "results": results,
+        "path": "public Zig ABI" if args.zig_host else "packed-fixture diagnostic",
     }, indent=2) + "\n")
     print(path)
     if any(frame["different_pixels"] for frame in results.values()):

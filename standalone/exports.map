@@ -22,5 +22,17 @@
         scoundrill_rd_instance_create;
         scoundrill_rd_instance_set_position;
         scoundrill_rd_resource_destroy;
+        scoundrill_rd_scene_set_environment;
+        scoundrill_rd_scene_set_shadow_atlas;
+        scoundrill_rd_scene_set_shadow_quadrant;
+        scoundrill_rd_light_create;
+        scoundrill_rd_light_update;
+        scoundrill_rd_material_create_spatial;
+        scoundrill_rd_material_set_texture;
+        scoundrill_rd_material_set_float;
+        scoundrill_rd_material_set_color;
+        scoundrill_rd_mesh_create_shaded;
+        scoundrill_rd_instance_set_transform;
+        scoundrill_rd_instance_set_bounds;
     local: *;
 };

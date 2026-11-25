@@ -52,6 +52,37 @@ typedef struct scoundrill_vertex {
     float u, v;
 } scoundrill_vertex;
 
+typedef struct scoundrill_tangent {
+    scoundrill_position direction;
+    float handedness;
+} scoundrill_tangent;
+
+typedef struct scoundrill_transform {
+    scoundrill_position x_axis, y_axis, z_axis, origin;
+} scoundrill_transform;
+
+typedef struct scoundrill_color {
+    float r, g, b, a;
+} scoundrill_color;
+
+typedef struct scoundrill_environment {
+    scoundrill_color background, ambient;
+    float ambient_energy, exposure, white;
+} scoundrill_environment;
+
+typedef enum scoundrill_light_kind {
+    SCOUNDRILL_LIGHT_DIRECTIONAL = 0,
+    SCOUNDRILL_LIGHT_SPOT = 1,
+} scoundrill_light_kind;
+
+typedef struct scoundrill_light {
+    scoundrill_light_kind kind;
+    scoundrill_transform pose;
+    scoundrill_color color;
+    float energy, range, spot_angle_degrees;
+    uint32_t shadows;
+} scoundrill_light;
+
 typedef struct scoundrill_frame_stats {
     uint64_t gpu_time_ns;
     uint64_t texture_bytes;
@@ -67,6 +98,17 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_resize(scoundrill_rd 
     uint32_t width, uint32_t height);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho(scoundrill_rd *device,
     float size, float near_clip, float far_clip, scoundrill_position position);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_environment(scoundrill_rd *device,
+    const scoundrill_environment *environment);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_shadow_atlas(scoundrill_rd *device,
+    uint32_t size, uint32_t use_16_bits);
+/* Zero slots disables a quadrant. Configure positional shadows before rendering. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_shadow_quadrant(scoundrill_rd *device,
+    uint32_t quadrant, uint32_t slots);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_light_create(scoundrill_rd *device,
+    const scoundrill_light *light, scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_light_update(scoundrill_rd *device,
+    scoundrill_resource light, const scoundrill_light *settings);
 /* Optional stats measure the GPU scene commands and device-owned memory.
  * Texture patch bytes count input payload staged since the previous render. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_render(scoundrill_rd *device,
@@ -87,9 +129,25 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_texture_patch(scoundrill_rd
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_create_unlit(scoundrill_rd *device,
     scoundrill_resource texture, scoundrill_resource *out);
 
+/* Shader text is trusted host-authored Godot spatial source. Length excludes a terminator.
+ * Uniform names are NUL-terminated, and their types must match the shader declarations. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_create_spatial(scoundrill_rd *device,
+    const char *source, size_t length, scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_set_texture(scoundrill_rd *device,
+    scoundrill_resource material, const char *uniform, scoundrill_resource texture);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_set_float(scoundrill_rd *device,
+    scoundrill_resource material, const char *uniform, float value);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_set_color(scoundrill_rd *device,
+    scoundrill_resource material, const char *uniform, scoundrill_color value);
+
 /* Indexed triangles have clockwise front faces. Edits preserve UVs and indices. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create(scoundrill_rd *device,
     const scoundrill_vertex *vertices, uint32_t vertex_count, const uint32_t *indices,
+    uint32_t index_count, scoundrill_resource *out);
+/* Normals and tangents each contain vertex_count entries. Position edits preserve both. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create_shaded(scoundrill_rd *device,
+    const scoundrill_vertex *vertices, const scoundrill_position *normals,
+    const scoundrill_tangent *tangents, uint32_t vertex_count, const uint32_t *indices,
     uint32_t index_count, scoundrill_resource *out);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_positions(scoundrill_rd *device,
     scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions, uint32_t count);
@@ -98,6 +156,12 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_create(scoundrill_
     scoundrill_resource *out);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_position(scoundrill_rd *device,
     scoundrill_resource instance, scoundrill_position position);
+
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_transform(scoundrill_rd *device,
+    scoundrill_resource instance, const scoundrill_transform *transform);
+/* A conservative local-space bounds override, useful for matching authored culling bounds. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_bounds(scoundrill_rd *device,
+    scoundrill_resource instance, scoundrill_position minimum, scoundrill_position extent);
 
 /* Referenced resources return BUSY. Closing the scene invalidates all its handles. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_resource_destroy(scoundrill_rd *device,

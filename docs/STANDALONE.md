@@ -68,7 +68,7 @@ cleanup after failed initialization. The RTX 4070 produced center RGB
 host checked the same triangle through the C header.
 
 The triangle isolates geometry submission, culling, shader compilation and
-the frame path. The [reference comparison](FIRST_BUILD.md#compare-the-extracted-renderer)
+the frame path. The [reference comparison](FIRST_BUILD.md#compare-the-public-abi-with-stock-godot)
 also verifies the 640 × 640 baseline and edited PBR frames. Its fixture
 replay entry point accepts the trusted, version-pinned stock harness output.
 
@@ -81,12 +81,21 @@ textures. Destroying a referenced resource returns `BUSY`. Closing the scene
 or destroying its device invalidates all scene handles.
 
 The editable surface supports indexed clockwise triangles, float32
-positions and UVs. Position updates write a contiguous vertex range and
-recompute the mesh bounds for all its instances. The material samples a
-single opaque unlit sRGB texture with nearest filtering. Texture input is
-one RGBA8 mip, with an explicit row stride. A dirty rectangle uploads only
-its packed texels to a temporary transfer texture and queues a Vulkan copy
-into the persistent texture before drawing. This path does not maintain mipmaps.
+positions and UVs, and optional per-vertex normals and tangents with
+handedness. It uses the same packing code as stock Godot. Position updates
+write a contiguous vertex range, preserve the other attributes, and
+recompute the mesh bounds for all its instances. The instance API accepts a
+column-basis transform and can override local culling bounds.
+
+Materials can use the built-in unlit shader or trusted host-authored Godot
+spatial source. The host binds texture, float and color uniforms. Color
+values follow the conversion hints declared in the shader. Spatial
+shader code drives normal maps, alpha scissor and alpha blending. The scene
+supports ambient and background color, linear tonemapping, directional
+and spot lights, and positional shadow atlas slots. Texture input is one
+RGBA8 mip with an explicit row stride. A dirty rectangle stages its packed
+texels and queues a Vulkan copy into the persistent texture before drawing.
+Mip-chain updates remain open.
 
 The host sets width and height when it opens or resizes the scene. A resize
 recreates the view buffers and invalidates the previous frame while keeping
@@ -110,7 +119,7 @@ payload bytes and checked the resulting 1,600 changed pixels. It checked
 invalid ranges, stale and referenced handles, culling after mesh edits,
 retained resources after resizing, and a burst of 40 edits on the same handles.
 
-### Resolution measurements
+### Resolution measurements for the unlit smoke scene
 
 The Zig host measures 24 frames after eight warmup frames at each size.
 The table reports the GPU timestamp interval for the unlit textured quad and
@@ -125,5 +134,20 @@ need qualification.
 | 1280 × 720 | 0.059 ms | 0.060 ms | 20.32 MiB | 13.51 MiB |
 | 1920 × 1080 | 0.103 ms | 0.110 ms | 43.76 MiB | 25.81 MiB |
 
-General PBR material and lighting controls, normals and tangents in the
-editing API, skinning, morphs, GPU image handoff and presentation remain open.
+### Resolution measurements for the PBR reference
+
+The [public Zig reference host](FIRST_BUILD.md#compare-the-public-abi-with-stock-godot)
+measures the edited PBR scene using the same eight warmup and 24 sampled
+frames per size. The scene includes the normal-mapped tile, cutout and
+blended cards, directional shadows and a spot light. Positional shadow
+slots are enabled for a separate control check after the timings. Readback
+is outside the GPU timestamp interval.
+
+| Output | Median GPU time | p95 GPU time | Textures | Buffers |
+| --- | ---: | ---: | ---: | ---: |
+| 640 × 640 | 0.337 ms | 0.339 ms | 41.88 MiB | 8.49 MiB |
+| 1280 × 720 | 0.414 ms | 0.429 ms | 52.82 MiB | 14.20 MiB |
+| 1920 × 1080 | 0.484 ms | 0.489 ms | 76.26 MiB | 26.51 MiB |
+
+Skinning, morph targets, GPU image handoff and application presentation
+remain open.
