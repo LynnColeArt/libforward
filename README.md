@@ -4,9 +4,10 @@ Extract Godot's Forward+ renderer into an independently built, tested library
 with a small C ABI usable from Zig. The repository name intentionally follows
 `scoundrill-gadot-extraction`.
 
-**Status: bootstrap and engineering handoff. No standalone renderer has been
-implemented yet.** This is a larger extraction project, not a trimmed Godot
-application, a LibGodot wrapper presented as an extraction, or a full Zig port.
+**Status: source pin verified and first-build plan documented. No standalone
+renderer has been implemented yet.** This is a larger extraction project, not a
+trimmed Godot application, a LibGodot wrapper presented as an extraction, or a
+full Zig port.
 
 ## Target boundary
 
@@ -19,7 +20,9 @@ application, a LibGodot wrapper presented as an extraction, or a full Zig port.
 - Retained engine support dependencies must be explicitly listed and justified.
 
 Start with [the engineering handoff](docs/ENGINEERING_HANDOFF.md).
-The upstream source pin is in [upstream.json](upstream.json).
+The [Forward+ dependency audit](docs/FORWARD_PLUS_DEPENDENCY_AUDIT.md) traces
+the build boundary and defines the first synthetic reference. The upstream
+source pin is in [upstream.json](upstream.json).
 
 The related Menchie Maker/Cerebus viewport experiment is available locally in
 `../cerebus/experiments/godot_viewport/`, at Cerebus commit
