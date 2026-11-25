@@ -214,15 +214,16 @@ bool pack_rgba(PackedByteArray &packed, const uint8_t *pixels, uint32_t width, u
     return true;
 }
 
-RID create_gpu_texture(uint32_t width, uint32_t height, const PackedByteArray &data, bool sampled) {
+RID create_gpu_texture(uint32_t width, uint32_t height, const PackedByteArray &data, bool material_texture) {
     RD::TextureFormat format;
     format.width = width;
     format.height = height;
     format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
-    format.usage_bits = RD::TEXTURE_USAGE_CAN_UPDATE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-    if (sampled) {
+    // RenderingDevice creates an image view and uses shader-read layout during uploads.
+    format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT |
+        RD::TEXTURE_USAGE_CAN_UPDATE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+    if (material_texture) {
         format.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
-        format.usage_bits |= RD::TEXTURE_USAGE_SAMPLING_BIT;
         format.shareable_formats.push_back(format.format);
         format.shareable_formats.push_back(RD::DATA_FORMAT_R8G8B8A8_SRGB);
     }
@@ -732,7 +733,8 @@ public:
             RD::TextureFormat format;
             format.format = gpu().texture_get_format(frame).format;
             format.width = format.height = 1;
-            format.usage_bits = RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+            // RenderingDevice creates a view even for this copy destination.
+            format.usage_bits = RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
             handoff_probe = gpu().texture_create(format, RD::TextureView());
             if (!handoff_probe.is_valid()) {
                 return SCOUNDRILL_RD_DEVICE_ERROR;

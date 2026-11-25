@@ -166,8 +166,8 @@ image using the returned graphics queue and keep the source in
 `VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL`, with its existing ownership. The host
 owns the destination. Release on the renderer owner thread after the consumer
 submits, allowing the library to wait for that queue before editing, rendering,
-or destroying the scene. This is a synchronous same-device copy path.
-Application viewport and swapchain integration remain open.
+or destroying the scene. This is a synchronous same-device copy path. The X11
+test below uses the same lease to blit into a host-owned swapchain.
 
 Build both authoring tests with Zig 0.16 and the Vulkan loader development
 headers. Set `renderer_out` to the standalone build directory.
@@ -213,3 +213,73 @@ On an RTX 4070 with NVIDIA 580.196.11, the local body had 29,430 triangles
 across seven surfaces and a 54-joint skin. The 1280 × 720 run measured a
 0.527 ms median GPU interval over 24 posed frames. The patch changed six
 pixels at that framing.
+
+## Live X11 viewport
+
+The Zig host uses the same character fixture and edit path as the offscreen
+test. The XCB consumer owns the X11 window, Vulkan surface, swapchain and
+commands. The renderer's opt-in XCB entry point enables the instance
+extension while keeping rendering offscreen. The consumer requires a graphics
+queue that can present to the X11 surface and blit-compatible source and
+destination formats. It reuses the swapchain images directly, with no
+intermediate host image or pixel readback.
+
+Build with the XCB and Vulkan loader development packages. Run on an active
+X11 desktop with the same private fixture prepared above.
+
+```sh
+zig build-exe tests/authoring/live_character.zig tests/authoring/xcb_viewport.c \
+  -O ReleaseFast -I standalone -I tests/authoring -L "$renderer_out" \
+  -lscoundrill_renderer -lc -lvulkan -lxcb -rpath "$renderer_out" \
+  -femit-bin="$renderer_out/live-character"
+"$renderer_out/live-character" "$fixture_root/body"
+"$renderer_out/live-character" "$fixture_root/body" --benchmark
+"$renderer_out/live-character" "$fixture_root/body" --benchmark-uncapped
+```
+
+The default opens a resizable window and exits when it is closed. Benchmark
+mode runs 720p, 1080p and 720p again in an unmanaged X11 window so decorations
+and work-area limits cannot change the requested client dimensions. Each
+size has 12 warmup presents and 120 measured presents. The camera orbits and
+the head and jaw deform on every frame. Every eighth frame stages a 4 KiB
+texture edit. FIFO is the default. The uncapped control requires Vulkan
+immediate presentation, which can tear.
+
+The report separates CPU edit time, renderer call wall time, renderer GPU
+time, producer lease acquisition, swapchain acquisition, CPU command
+recording and submission, GPU blit, the present call and the release wait.
+Renderer call wall time includes renderer synchronization. GPU intervals can
+overlap the corresponding CPU measurements. Total frame time ends after
+lease release and query retrieval. Resize time runs from the window request
+through the first successful present and lease release. These measurements
+cover application and queue behavior. Measuring monitor scanout would
+require display timing instrumentation.
+
+The 29,430-triangle fixture completed 360 measured frames per mode on the
+RTX 4070 with NVIDIA 580.196.11, with zero presentation retries and 45
+texture edits in each mode. The resize column shows time until the first
+successful frame at the new size. The first row in each mode instead
+measures window startup after the character was loaded.
+
+| Mode and size | CPU frame p50 / p95 | GPU renderer p50 | GPU blit p50 | Release wait p50 | Startup or resize |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FIFO 720p | 16.67 / 16.70 ms | 0.072 ms | 0.082 ms | 15.86 ms | 177 ms |
+| FIFO 1080p | 16.66 / 16.91 ms | 0.151 ms | 0.171 ms | 15.79 ms | 126 ms |
+| FIFO back to 720p | 16.74 / 17.14 ms | 0.184 ms | 0.232 ms | 15.47 ms | 100 ms |
+| Immediate 720p | 0.49 / 0.77 ms | 0.049 ms | 0.010 ms | 0.026 ms | 142 ms |
+| Immediate 1080p | 0.51 / 0.80 ms | 0.069 ms | 0.018 ms | 0.026 ms | 102 ms |
+| Immediate back to 720p | 0.50 / 0.79 ms | 0.049 ms | 0.010 ms | 0.026 ms | 67 ms |
+
+Steady FIFO frame time was dominated by the queue wait after presentation.
+The immediate-mode control reduced that wait while retaining the same
+renderer and blit path. Resizes took 67–126 ms in this sweep. A separate
+managed-window run continued displaying animated frames after a resize to
+1500 × 840 and closed without Vulkan validation errors.
+
+The consumer uses one present semaphore per acquired swapchain image.
+The current prototype drains the device when replacing or destroying the
+swapchain and waits on the queue after each present. A renderer thread or
+asynchronous handoff would keep the creator's UI event loop independent of
+FIFO waits. Resize stalls need separate attention because both the swapchain
+and the offscreen render targets are recreated.
+[Vulkan swapchain semaphore guidance](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html)

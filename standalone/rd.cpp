@@ -103,6 +103,19 @@ private:
     WorkerThreadPool *workers = nullptr;
 };
 
+class RendererVulkanContext final : public RenderingContextDriverVulkan {
+public:
+    explicit RendererVulkanContext(bool enable_xcb) : xcb(enable_xcb) {}
+
+protected:
+    const char *_get_platform_surface_extension() const override {
+        return xcb ? "VK_KHR_xcb_surface" : nullptr;
+    }
+
+private:
+    bool xcb;
+};
+
 std::mutex api_mutex;
 std::unique_ptr<CoreRuntime> runtime;
 scoundrill_rd *active_device = nullptr;
@@ -127,11 +140,13 @@ std::unique_lock<std::mutex> lock_device(scoundrill_rd *device, scoundrill_rd_re
 }
 
 struct scoundrill_rd {
+    explicit scoundrill_rd(bool enable_xcb) : context(enable_xcb) {}
+
     // Volk's loader must outlive the Vulkan context and device.
     struct LoaderLifetime {
         ~LoaderLifetime() { volkFinalize(); }
     } loader;
-    RenderingContextDriverVulkan context;
+    RendererVulkanContext context;
     RenderingDevice *device = nullptr;
 
     ~scoundrill_rd() {
@@ -141,7 +156,7 @@ struct scoundrill_rd {
     }
 };
 
-scoundrill_rd_result scoundrill_rd_create(scoundrill_rd **out) {
+static scoundrill_rd_result create_device(scoundrill_rd **out, bool enable_xcb) {
     if (!out) {
         return SCOUNDRILL_RD_INVALID_ARGUMENT;
     }
@@ -160,7 +175,7 @@ scoundrill_rd_result scoundrill_rd_create(scoundrill_rd **out) {
         return SCOUNDRILL_RD_BUSY;
     }
 
-    std::unique_ptr<scoundrill_rd> result(new (std::nothrow) scoundrill_rd);
+    std::unique_ptr<scoundrill_rd> result(new (std::nothrow) scoundrill_rd(enable_xcb));
     if (!result || result->context.initialize() != OK) {
         return SCOUNDRILL_RD_DEVICE_ERROR;
     }
@@ -171,6 +186,14 @@ scoundrill_rd_result scoundrill_rd_create(scoundrill_rd **out) {
     active_device = result.release();
     *out = active_device;
     return SCOUNDRILL_RD_OK;
+}
+
+scoundrill_rd_result scoundrill_rd_create(scoundrill_rd **out) {
+    return create_device(out, false);
+}
+
+scoundrill_rd_result scoundrill_rd_create_for_xcb(scoundrill_rd **out) {
+    return create_device(out, true);
 }
 
 scoundrill_rd_result scoundrill_rd_destroy(scoundrill_rd *device) {
@@ -275,7 +298,7 @@ scoundrill_rd_result scoundrill_rd_clear_rgba8(scoundrill_rd *device,
     format.height = height;
     format.format = RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM;
     format.usage_bits = RenderingDevice::TEXTURE_USAGE_CAN_COPY_TO_BIT |
-        RenderingDevice::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+        RenderingDevice::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice::TEXTURE_USAGE_SAMPLING_BIT;
     const RID texture = rd.texture_create(format, RenderingDevice::TextureView());
     if (!texture.is_valid()) {
         return SCOUNDRILL_RD_DEVICE_ERROR;

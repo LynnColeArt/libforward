@@ -33,6 +33,9 @@ typedef struct scoundrill_rd_adapter {
 /* The first create call with a valid output pointer binds the library to that thread.
  * One device may be live at a time. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_create(scoundrill_rd **out);
+/* Like create, with VK_KHR_xcb_surface enabled for a host-owned X11 surface.
+ * Destroy host Vulkan resources before destroying the renderer device. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_create_for_xcb(scoundrill_rd **out);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_destroy(scoundrill_rd *device);
 
 /* After destroying the last device, tear down the process-local core. Call before unloading. */
@@ -107,7 +110,8 @@ typedef struct scoundrill_light {
     uint32_t shadows;
 } scoundrill_light;
 
-/* Borrowed native handles, valid until release. Graphics queue copy-out only. */
+/* Borrowed native handles. The instance, physical device, device and queue remain
+ * valid until renderer device destruction. The image is valid for the lease only. */
 typedef struct scoundrill_vulkan_frame {
     uint64_t instance, physical_device, device, queue, image;
     uint32_t queue_family, format, layout, width, height;
@@ -130,9 +134,10 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho(scoundri
     float size, float near_clip, float far_clip, scoundrill_position position);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho_pose(scoundrill_rd *device,
     float size, float near_clip, float far_clip, const scoundrill_transform *pose);
-/* The renderer completes its work on acquire. Use the returned queue to copy
- * the image without changing its layout or ownership. Release waits for the
- * consumer queue and allows editing, rendering, resize and destruction again. */
+/* The renderer completes its work on acquire. Submit copies or blits on the returned
+ * queue on the owner thread without changing the source layout or ownership.
+ * Release waits for the consumer queue and allows editing, rendering, resize and
+ * destruction again. Keep host Vulkan work on the owner thread between ABI calls. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_acquire_vulkan_frame(scoundrill_rd *device,
     scoundrill_vulkan_frame *out);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_release_vulkan_frame(scoundrill_rd *device);

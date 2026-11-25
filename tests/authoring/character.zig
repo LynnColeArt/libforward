@@ -1,6 +1,7 @@
 const std = @import("std");
-const c = @cImport({
+pub const c = @cImport({
     @cInclude("vulkan_consumer.h");
+    @cInclude("xcb_viewport.h");
 });
 
 const Vec = @Vector(3, f32);
@@ -9,7 +10,7 @@ const Handle = c.scoundrill_resource;
 const width = 1280;
 const height = 720;
 const patch_size = 32;
-const step = 1.0 / 60.0;
+pub const step = 1.0 / 60.0;
 const Fixture = struct {
     vertices: u32,
     joints: u32,
@@ -39,7 +40,7 @@ const alpha_shader =
     \\}
 ;
 
-fn check(label: []const u8, result: c.scoundrill_rd_result) !void {
+pub fn check(label: []const u8, result: c.scoundrill_rd_result) !void {
     if (result != c.SCOUNDRILL_RD_OK) {
         std.debug.print("{s} returned {d}\n", .{ label, result });
         return error.RendererError;
@@ -78,7 +79,7 @@ const Scene = struct {
     triangles: u64,
 };
 
-fn loadScene(init: std.process.Init, dir: []const u8, fixture: Fixture, device: Device) !Scene {
+pub fn loadScene(init: std.process.Init, dir: []const u8, fixture: Fixture, device: Device) !Scene {
     const alloc = init.arena.allocator();
     const vertex_bytes = try readFile(init, dir, "vertices.bin", 32 * 1024 * 1024);
     defer init.gpa.free(vertex_bytes);
@@ -151,7 +152,7 @@ fn loadScene(init: std.process.Init, dir: []const u8, fixture: Fixture, device: 
     return .{ .textures = textures, .instances = instances, .triangles = triangles };
 }
 
-fn pose(device: Device, fixture: Fixture, instances: []const Handle, bones: []c.scoundrill_transform, phase: f32) !void {
+pub fn pose(device: Device, fixture: Fixture, instances: []const Handle, bones: []c.scoundrill_transform, phase: f32) !void {
     const min: Vec = fixture.min;
     const max: Vec = fixture.max;
     const center = (min + max) * @as(Vec, @splat(0.5));
@@ -193,14 +194,43 @@ fn copyFrame(device: Device) !void {
     if (copied != 0 or frame.width != width or frame.height != height) return error.ViewportCopyFailed;
 }
 
+pub fn loadFixture(init: std.process.Init, dir: []const u8) !Fixture {
+    const json = try readFile(init, dir, "fixture.json", 64 * 1024);
+    defer init.gpa.free(json);
+    const fixture = try std.json.parseFromSliceLeaky(Fixture, init.arena.allocator(), json, .{});
+    if (fixture.head_joint >= fixture.joints or fixture.patch[0] >= fixture.primitives.len) return error.InvalidFixture;
+    return fixture;
+}
+
+pub fn bindPose(alloc: std.mem.Allocator, fixture: Fixture) ![]c.scoundrill_transform {
+    const bones = try alloc.alloc(c.scoundrill_transform, fixture.joints);
+    @memset(bones, yaw(0, @splat(0)));
+    return bones;
+}
+
+pub const paint_bytes = patch_size * patch_size * 4;
+
+pub fn paint(device: Device, fixture: Fixture, scene: Scene, color: [4]u8) !void {
+    const texture_index, const x, const y = fixture.patch;
+    const pixels: [patch_size * patch_size][4]u8 = @splat(color);
+    try check("paint character texture", c.scoundrill_rd_texture_patch(
+        device,
+        scene.textures[texture_index],
+        x,
+        y,
+        patch_size,
+        patch_size,
+        std.mem.asBytes(&pixels),
+        patch_size * 4,
+        paint_bytes,
+    ));
+}
+
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();
     const args = try init.minimal.args.toSlice(alloc);
     if (args.len != 2) return error.ExpectedLocalFixtureDirectory;
-    const json = try readFile(init, args[1], "fixture.json", 64 * 1024);
-    defer init.gpa.free(json);
-    const fixture = try std.json.parseFromSliceLeaky(Fixture, alloc, json, .{});
-    if (fixture.head_joint >= fixture.joints or fixture.patch[0] >= fixture.primitives.len) return error.InvalidFixture;
+    const fixture = try loadFixture(init, args[1]);
 
     var device: Device = null;
     defer _ = c.scoundrill_rd_shutdown();
@@ -211,8 +241,7 @@ pub fn main(init: std.process.Init) !void {
     if (adapter.hardware == 0) return error.ExpectedHardware;
     try check("open viewport", c.scoundrill_rd_scene_open(device, width, height));
     const scene = try loadScene(init, args[1], fixture, device);
-    const bones = try alloc.alloc(c.scoundrill_transform, fixture.joints);
-    @memset(bones, yaw(0, @splat(0)));
+    const bones = try bindPose(alloc, fixture);
     var stats: c.scoundrill_frame_stats = undefined;
     const before = try alloc.alloc(u8, width * height * 4);
     const after = try alloc.alloc(u8, before.len);
@@ -233,21 +262,9 @@ pub fn main(init: std.process.Init) !void {
     if (changedRgb(before, after) == 0) return error.CharacterPoseUnchanged;
     @memcpy(before, after);
 
-    const texture_index, const x, const y = fixture.patch;
-    const paint: [patch_size * patch_size][4]u8 = @splat(.{ 245, 35, 160, 255 });
-    try check("paint character texture", c.scoundrill_rd_texture_patch(
-        device,
-        scene.textures[texture_index],
-        x,
-        y,
-        patch_size,
-        patch_size,
-        std.mem.asBytes(&paint),
-        patch_size * 4,
-        @sizeOf(@TypeOf(paint)),
-    ));
+    try paint(device, fixture, scene, .{ 245, 35, 160, 255 });
     try check("painted frame", c.scoundrill_rd_scene_render(device, step, &stats));
-    if (stats.texture_patch_bytes != @sizeOf(@TypeOf(paint))) return error.UnexpectedTexturePatchBytes;
+    if (stats.texture_patch_bytes != paint_bytes) return error.UnexpectedTexturePatchBytes;
     try check("painted frame pixels", c.scoundrill_rd_scene_read_rgba8(device, after.ptr, after.len));
     const painted_pixels = changedRgb(before, after);
     if (painted_pixels == 0) return error.TexturePatchNotVisible;

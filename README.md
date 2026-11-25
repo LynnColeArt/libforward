@@ -7,7 +7,7 @@ with a small C ABI usable from Zig. The repository name intentionally follows
 **Status: the Zig host recreates the stock PBR reference through the public C
 ABI and matches both 640 × 640 captures pixel for pixel on the RTX 4070.
 The same scene runs at 720p and 1080p. The standalone authoring host
-also exercises GPU skinning, morphs and a same-device Vulkan image handoff.**
+exercises GPU skinning, morphs and live X11/Vulkan presentation at both sizes.**
 
 ## Target boundary
 
@@ -21,6 +21,7 @@ also exercises GPU skinning, morphs and a same-device Vulkan image handoff.**
 
 Build the [standalone Forward+ library and C host](docs/STANDALONE.md).
 Run the [Zig authoring tests](docs/STANDALONE.md#deformation-and-vulkan-image-handoff).
+Run the [live viewport and resize benchmark](docs/STANDALONE.md#live-x11-viewport).
 Run the [stock reference and extraction checks](docs/FIRST_BUILD.md).
 See the [engineering handoff](docs/ENGINEERING_HANDOFF.md) for the target boundary.
 The [Forward+ dependency audit](docs/FORWARD_PLUS_DEPENDENCY_AUDIT.md) traces
