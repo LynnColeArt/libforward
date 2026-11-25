@@ -4,6 +4,7 @@
         scoundrill_rd_destroy;
         scoundrill_rd_shutdown;
         scoundrill_rd_draw_probe;
+        scoundrill_rd_draw_reference;
         scoundrill_rd_get_adapter;
         scoundrill_rd_check_shader_compiler;
         scoundrill_rd_clear_rgba8;

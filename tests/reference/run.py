@@ -86,6 +86,7 @@ def main():
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (fixture, settings)
         },
+        fixture_sha256=hashlib.sha256((output / "fixture.variant").read_bytes()).hexdigest(),
         capture_sha256={
             name: hashlib.sha256((output / name).read_bytes()).hexdigest()
             for name in ("baseline.png", "edited.png")

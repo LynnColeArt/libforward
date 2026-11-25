@@ -1,9 +1,8 @@
 # Forward+ reference and extraction checks
 
 Milestone A is runnable. The first extraction patches compile against the pin.
-The [standalone library](STANDALONE.md) now draws a smoke-test triangle.
-Milestone B still requires running the stock reference scene through that
-library and comparing the captures.
+The [standalone library](STANDALONE.md) builds independently and matches both
+stock reference captures on the RTX 4070.
 
 ## Run the stock scene
 
@@ -46,6 +45,34 @@ Two consecutive offscreen clear frames use `submit()` and `sync()` and verify
 all RGBA bytes. The local device has no surface of its own and borrows the
 stock application's Vulkan context. The `local_rd.sync_wait_ms` values apply
 to that clear probe. They do not measure the Forward+ view.
+
+## Compare the extracted renderer
+
+Build the [standalone library](STANDALONE.md), run the stock reference above,
+and install Pillow in the Python environment running the comparison.
+Set `renderer_out` to the standalone build directory and run:
+
+```sh
+parity_out=$(mktemp -d /tmp/scoundrill-reference-parity.XXXXXX)
+python3 tests/reference/compare.py --stock "$ref_out" \
+  --library "$renderer_out/libscoundrill_renderer.so" --output "$parity_out"
+```
+
+The stock harness emits `fixture.variant` with the actual packed mesh buffers,
+RGBA8 textures, shader code and parameters, scene transforms and edit. The
+standalone host replays those inputs on the same hardware adapter and checks
+the tile vertex, attribute and index buffers before and after the edit. It
+captures the 640 × 640 RGB8 output before presentation. The runner checks the
+stock input hashes and writes both extracted images and a per-frame report. It
+requires exact RGB equality on the test machine.
+
+On an RTX 4070 with NVIDIA 580.196.07, both frames matched all 409,600 pixels
+with a maximum channel error of zero. Repeated stock captures matched as well.
+The two paths used the same persistent mesh and texture resources for the edit.
+The texture update uploaded the complete texture after changing its 16 × 16
+rectangle. Region-sized GPU uploads still need a dedicated implementation and
+test. The comparison checks this fixed scene and resolution.
+
 
 ## Run the native Vulkan bootstrap
 
@@ -105,10 +132,10 @@ the stock viewport object omitted in offscreen mode, using relocatable
 linking. Remaining references in `undefined.txt` include the server façade,
 core ClassDB, ProjectSettings, resource loading and the worker pool. The
 patches have been compiled and inspected for these dependencies. The stock
-reference renders with the official unpatched executable, and the patched
-compositor still needs runtime parity testing.
+reference uses the official unpatched executable, and the standalone capture
+runs through the patched compositor.
 
 The native host now assembles a minimal offscreen view. Its first smoke test
-uses synchronous readback and in-memory shader compilation. The stock fixture
-comparison, application integration, incremental GPU updates, persistent cache policy and
-presentation qualification remain open.
+uses synchronous readback and in-memory shader compilation. Application
+integration, dirty-region GPU uploads, persistent cache policy and presentation
+qualification remain open.

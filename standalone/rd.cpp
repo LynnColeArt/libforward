@@ -200,6 +200,13 @@ scoundrill_rd_result scoundrill_rd_draw_probe(scoundrill_rd *device, uint8_t *pi
     return status == SCOUNDRILL_RD_OK ? draw_forward_probe(pixels) : status;
 }
 
+scoundrill_rd_result scoundrill_rd_draw_reference(scoundrill_rd *device,
+        const uint8_t *fixture, size_t length, uint8_t *baseline, uint8_t *edited, size_t capacity) {
+    std::lock_guard lock(api_mutex);
+    const auto status = check_device(device);
+    return status == SCOUNDRILL_RD_OK ? draw_reference(fixture, length, baseline, edited, capacity) : status;
+}
+
 scoundrill_rd_result scoundrill_rd_get_adapter(scoundrill_rd *device, scoundrill_rd_adapter *out) {
     if (!out) {
         return SCOUNDRILL_RD_INVALID_ARGUMENT;

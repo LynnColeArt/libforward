@@ -67,8 +67,10 @@ cleanup after failed initialization. The RTX 4070 produced center RGB
 `231 48 80` over background RGB `5 15 33` in all three C runs. The Zig
 host checked the same triangle through the C header.
 
-The triangle uses an unshaded material to isolate geometry submission,
-culling, shader compilation and the frame path. The 640 × 640 stock PBR
-reference scene still needs to run through this library. The C ABI currently
-covers bootstrap and diagnostics. Mesh and material editing, integration with the application’s Zig host,
-GPU image handoff and presentation are subsequent work.
+The triangle isolates geometry submission, culling, shader compilation and
+the frame path. The [reference comparison](FIRST_BUILD.md#compare-the-extracted-renderer)
+also verifies the 640 × 640 baseline and edited PBR frames. The C ABI currently
+covers bootstrap and diagnostics. Its fixture replay entry point accepts the
+trusted, version-pinned stock harness output. General scene resource editing,
+application Zig integration, GPU image handoff and presentation are
+subsequent work.

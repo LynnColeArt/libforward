@@ -55,6 +55,13 @@ var tile_mesh: RID
 var base_texture: RID
 var base_image: Image
 var tile_arrays: Array
+var material_ids := {}
+var mesh_ids := {}
+var instance_ids := {}
+var fixture := {
+    "version": 1, "size": Vector2i(SIZE, SIZE), "step": STEP,
+    "materials": [], "meshes": [], "textures": [], "instances": [], "lights": [],
+}
 
 
 func _initialize() -> void:
@@ -72,6 +79,8 @@ func material(code: String) -> RID:
     RenderingServer.shader_set_code(shader, code)
     var result := own(RenderingServer.material_create())
     RenderingServer.material_set_shader(result, shader)
+    material_ids[result] = fixture.materials.size()
+    fixture.materials.append({"code": code, "textures": {}})
     return result
 
 
@@ -97,6 +106,8 @@ func mesh_from(arrays: Array, surface_material: RID) -> RID:
     RenderingServer.mesh_add_surface_from_arrays(mesh, RenderingServer.PRIMITIVE_TRIANGLES,
         arrays, [], {}, RenderingServer.ARRAY_FLAG_USE_DYNAMIC_UPDATE)
     RenderingServer.mesh_surface_set_material(mesh, 0, surface_material)
+    mesh_ids[mesh] = {"slot": fixture.meshes.size(), "material": material_ids[surface_material]}
+    fixture.meshes.append({})
     return mesh
 
 
@@ -104,7 +115,11 @@ func instance(base: RID, position: Vector3) -> RID:
     var rid := own(RenderingServer.instance_create())
     RenderingServer.instance_set_base(rid, base)
     RenderingServer.instance_set_scenario(rid, scenario)
-    RenderingServer.instance_set_transform(rid, Transform3D(Basis.IDENTITY, position))
+    var pose := Transform3D(Basis.IDENTITY, position)
+    RenderingServer.instance_set_transform(rid, pose)
+    if mesh_ids.has(base):
+        instance_ids[rid] = fixture.instances.size()
+        fixture.instances.append({"mesh": mesh_ids[base].slot, "pose": pose})
     return rid
 
 
@@ -130,6 +145,9 @@ func make_tile() -> void:
     var normal_texture := own(RenderingServer.texture_2d_create(normal_map))
     RenderingServer.material_set_param(surface_material, &"base_map", base_texture)
     RenderingServer.material_set_param(surface_material, &"normal_tex", normal_texture)
+    fixture.textures.append({"size": base_image.get_size(), "rgba": base_image.get_data()})
+    fixture.textures.append({"size": normal_map.get_size(), "rgba": normal_map.get_data()})
+    fixture.materials[material_ids[surface_material]].textures = {"base_map": 0, "normal_tex": 1}
 
     var vertices := PackedVector3Array()
     var uv := PackedVector2Array()
@@ -150,41 +168,49 @@ func make_tile() -> void:
     tile = instance(tile_mesh, Vector3(-0.34, 0.06, 0.08))
 
 
+func add_light(settings: Dictionary) -> void:
+    var light: RID
+    if settings.kind == "directional":
+        light = own(RenderingServer.directional_light_create())
+    else:
+        light = own(RenderingServer.spot_light_create())
+        RenderingServer.light_set_param(light, RenderingServer.LIGHT_PARAM_RANGE, settings.range)
+        RenderingServer.light_set_param(light, RenderingServer.LIGHT_PARAM_SPOT_ANGLE, settings.angle)
+    RenderingServer.light_set_shadow(light, settings.shadow)
+    RenderingServer.light_set_param(light, RenderingServer.LIGHT_PARAM_ENERGY, settings.energy)
+    RenderingServer.instance_set_transform(instance(light, Vector3.ZERO), settings.pose)
+    fixture.lights.append(settings)
+
+
 func setup_fixture() -> void:
     scenario = own(RenderingServer.scenario_create())
     var environment := own(RenderingServer.environment_create())
+    fixture.environment = {"background": Color(0.09, 0.10, 0.13),
+        "ambient": Color.WHITE, "ambient_energy": 0.20, "exposure": 1.0, "white": 1.0}
     RenderingServer.environment_set_background(environment, RenderingServer.ENV_BG_COLOR)
-    RenderingServer.environment_set_bg_color(environment, Color(0.09, 0.10, 0.13))
-    RenderingServer.environment_set_ambient_light(environment, Color.WHITE,
-        RenderingServer.ENV_AMBIENT_SOURCE_COLOR, 0.20, 0.0)
-    RenderingServer.environment_set_tonemap(environment,
-        RenderingServer.ENV_TONE_MAPPER_LINEAR, 1.0, 1.0)
+    RenderingServer.environment_set_bg_color(environment, fixture.environment.background)
+    RenderingServer.environment_set_ambient_light(environment, fixture.environment.ambient,
+        RenderingServer.ENV_AMBIENT_SOURCE_COLOR, fixture.environment.ambient_energy, 0.0)
+    RenderingServer.environment_set_tonemap(environment, RenderingServer.ENV_TONE_MAPPER_LINEAR,
+        fixture.environment.exposure, fixture.environment.white)
     RenderingServer.scenario_set_environment(scenario, environment)
 
     camera = own(RenderingServer.camera_create())
-    RenderingServer.camera_set_orthogonal(camera, 4.6, 0.05, 30.0)
-    RenderingServer.camera_set_transform(camera, Transform3D(Basis.IDENTITY, Vector3(0, 0, 6)))
+    var camera_pose := Transform3D(Basis.IDENTITY, Vector3(0, 0, 6))
+    fixture.camera = {"size": 4.6, "near": 0.05, "far": 30.0, "pose": camera_pose}
+    RenderingServer.camera_set_orthogonal(camera, fixture.camera.size, fixture.camera.near, fixture.camera.far)
+    RenderingServer.camera_set_transform(camera, camera_pose)
 
     instance(mesh_from(quad(4.1, 3.6), material(RECEIVER_SHADER)), Vector3(0, 0, -0.40))
     make_tile()
     instance(mesh_from(quad(0.93, 1.06), material(CUTOUT_SHADER)), Vector3(0.98, 0.56, 0.48))
     instance(mesh_from(quad(1.15, 0.79), material(BLEND_SHADER)), Vector3(0.67, -0.58, 0.64))
 
-    var directional := own(RenderingServer.directional_light_create())
-    RenderingServer.light_set_shadow(directional, true)
-    RenderingServer.light_set_param(directional, RenderingServer.LIGHT_PARAM_ENERGY, 1.5)
-    var sun := instance(directional, Vector3.ZERO)
-    RenderingServer.instance_set_transform(sun,
-        Transform3D(Basis.IDENTITY, Vector3(-2.2, 3.5, 5.0)).looking_at(Vector3.ZERO))
-
-    var spot := own(RenderingServer.spot_light_create())
-    RenderingServer.light_set_shadow(spot, true)
-    RenderingServer.light_set_param(spot, RenderingServer.LIGHT_PARAM_ENERGY, 4.0)
-    RenderingServer.light_set_param(spot, RenderingServer.LIGHT_PARAM_RANGE, 9.0)
-    RenderingServer.light_set_param(spot, RenderingServer.LIGHT_PARAM_SPOT_ANGLE, 38.0)
-    var fill := instance(spot, Vector3.ZERO)
-    RenderingServer.instance_set_transform(fill,
-        Transform3D(Basis.IDENTITY, Vector3(1.5, -2.0, 3.2)).looking_at(Vector3.ZERO))
+    var sun_pose := Transform3D(Basis.IDENTITY, Vector3(-2.2, 3.5, 5.0)).looking_at(Vector3.ZERO)
+    add_light({"kind": "directional", "shadow": true, "energy": 1.5, "pose": sun_pose})
+    var spot_pose := Transform3D(Basis.IDENTITY, Vector3(1.5, -2.0, 3.2)).looking_at(Vector3.ZERO)
+    add_light({"kind": "spot", "shadow": true, "energy": 4.0,
+        "range": 9.0, "angle": 38.0, "pose": spot_pose})
 
     viewport = own(RenderingServer.viewport_create())
     RenderingServer.viewport_set_size(viewport, SIZE, SIZE)
@@ -194,7 +220,10 @@ func setup_fixture() -> void:
     RenderingServer.viewport_set_use_taa(viewport, false)
     RenderingServer.viewport_set_scenario(viewport, scenario)
     RenderingServer.viewport_attach_camera(viewport, camera)
-    RenderingServer.viewport_set_positional_shadow_atlas_size(viewport, 2048)
+    fixture.shadow_atlas_size = 2048
+    fixture.shadow_atlas_16_bits = false
+    RenderingServer.viewport_set_positional_shadow_atlas_size(viewport,
+        fixture.shadow_atlas_size, fixture.shadow_atlas_16_bits)
     RenderingServer.viewport_set_update_mode(viewport, RenderingServer.VIEWPORT_UPDATE_ALWAYS)
     RenderingServer.viewport_set_measure_render_time(viewport, true)
     RenderingServer.viewport_set_active(viewport, true)
@@ -218,18 +247,32 @@ func geometry_metrics() -> Dictionary:
 
 func edit_fixture() -> void:
     # Stock texture storage takes a full image, using the same logical patch in both hosts.
-    base_image.fill_rect(PATCH, Color8(38, 166, 215))
+    var color := Color8(38, 166, 215)
+    base_image.fill_rect(PATCH, color)
     RenderingServer.texture_2d_update(base_texture, base_image, 0)
     var vertices: PackedVector3Array = tile_arrays[RenderingServer.ARRAY_VERTEX]
     vertices[0].x -= 0.19
     tile_arrays[RenderingServer.ARRAY_VERTEX] = vertices
-    var first := PackedVector3Array([vertices[0]])
-    RenderingServer.mesh_surface_update_vertex_region(tile_mesh, 0, 0, first.to_byte_array())
-    RenderingServer.instance_set_custom_aabb(tile, AABB(Vector3(-1.30, -0.88, -0.01),
-        Vector3(2.41, 1.76, 0.15)))
-    RenderingServer.instance_set_transform(tile, Transform3D(Basis.IDENTITY, Vector3(-0.31, 0.08, 0.11)))
-    RenderingServer.camera_set_transform(camera,
-        Transform3D(Basis.IDENTITY, Vector3(0.11, -0.08, 6.0)))
+    var vertex_bytes := PackedVector3Array([vertices[0]]).to_byte_array()
+    RenderingServer.mesh_surface_update_vertex_region(tile_mesh, 0, 0, vertex_bytes)
+    var bounds := AABB(Vector3(-1.30, -0.88, -0.01), Vector3(2.41, 1.76, 0.15))
+    var tile_pose := Transform3D(Basis.IDENTITY, Vector3(-0.31, 0.08, 0.11))
+    var camera_pose := Transform3D(Basis.IDENTITY, Vector3(0.11, -0.08, 6.0))
+    RenderingServer.instance_set_custom_aabb(tile, bounds)
+    RenderingServer.instance_set_transform(tile, tile_pose)
+    RenderingServer.camera_set_transform(camera, camera_pose)
+    fixture.edit = {"texture": 0, "rect": PATCH, "color": color, "mesh": mesh_ids[tile_mesh].slot,
+        "vertices": vertex_bytes, "instance": instance_ids[tile], "bounds": bounds,
+        "pose": tile_pose, "camera": camera_pose}
+
+
+func record_surfaces() -> void:
+    for mesh: RID in mesh_ids:
+        var mapping: Dictionary = mesh_ids[mesh]
+        var surface := RenderingServer.mesh_get_surface(mesh, 0)
+        surface["material"] = mapping.material
+        fixture.meshes[mapping.slot] = surface
+
 
 
 func render_frame() -> float:
@@ -324,6 +367,8 @@ func run() -> void:
         finish(1)
         return
 
+    record_surfaces()
+    fixture.baseline_frames = WARMUP + gpu_ms.size()
     var edit_start := Time.get_ticks_usec()
     edit_fixture()
     var update_ms := (Time.get_ticks_usec() - edit_start) / 1000.0
@@ -333,6 +378,12 @@ func run() -> void:
         finish(1)
         return
 
+    var replay := FileAccess.open(args[0].path_join("fixture.variant"), FileAccess.WRITE)
+    if replay == null:
+        finish(1)
+        return
+    replay.store_buffer(var_to_bytes(fixture))
+    replay.close()
     var local_rd := local_device_probe()
     if local_rd.is_empty():
         push_error("Local Vulkan RenderingDevice clear/readback failed")

@@ -54,6 +54,11 @@ enum { SCOUNDRILL_FORWARD_PROBE_SIZE = 96 };
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_draw_probe(scoundrill_rd *device,
     uint8_t *pixels, size_t capacity);
 
+/* Test-only replay of the trusted fixture emitted by the pinned stock harness.
+ * Baseline and edited each receive tightly packed RGBA8 and require capacity bytes. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_draw_reference(scoundrill_rd *device,
+    const uint8_t *fixture, size_t length, uint8_t *baseline, uint8_t *edited, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif
