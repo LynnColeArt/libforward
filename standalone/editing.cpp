@@ -2,6 +2,8 @@
 
 #include "forward_session.h"
 
+#include "drivers/vulkan/godot_vulkan.h"
+
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -31,10 +33,11 @@ struct Mesh {
     RID id;
     LocalVector<scoundrill_position> positions;
     uint32_t users = 0;
+    uint32_t joint_count = 0, morph_count = 0;
 };
 
 struct Instance {
-    RID id;
+    RID id, skeleton;
     Handle mesh = 0, material = 0;
 };
 
@@ -55,6 +58,95 @@ bool finite_position(scoundrill_position position) {
 
 Vector3 vector(scoundrill_position position) {
     return {position.x, position.y, position.z};
+}
+
+bool valid_vertex_frame(scoundrill_position normal, const scoundrill_tangent &tangent) {
+    return finite_position(normal) && !vector(normal).is_zero_approx() &&
+        finite_position(tangent.direction) && !vector(tangent.direction).is_zero_approx() &&
+        (tangent.handedness == 1 || tangent.handedness == -1);
+}
+
+bool valid_bounds(scoundrill_position minimum, scoundrill_position extent) {
+    return finite_position(minimum) && finite_position(extent) &&
+        extent.x >= 0 && extent.y >= 0 && extent.z >= 0;
+}
+
+bool pack_morphs(const scoundrill_mesh_deformation &deformation, uint32_t count, Array &shapes) {
+    for (uint32_t shape = 0; shape < deformation.morph_count; ++shape) {
+        const auto &target = deformation.morphs[shape];
+        if (!target.positions || !target.normals || !target.tangents) {
+            return false;
+        }
+        PackedVector3Array positions, normals;
+        PackedFloat32Array tangents;
+        positions.resize(count);
+        normals.resize(count);
+        tangents.resize(size_t(count) * 4);
+        auto *p = positions.ptrw();
+        auto *n = normals.ptrw();
+        auto *t = tangents.ptrw();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!finite_position(target.positions[i]) ||
+                    !valid_vertex_frame(target.normals[i], target.tangents[i])) {
+                return false;
+            }
+            p[i] = vector(target.positions[i]);
+            n[i] = vector(target.normals[i]);
+            const auto &tangent = target.tangents[i];
+            t[i * 4] = tangent.direction.x;
+            t[i * 4 + 1] = tangent.direction.y;
+            t[i * 4 + 2] = tangent.direction.z;
+            t[i * 4 + 3] = tangent.handedness;
+        }
+        Array arrays;
+        arrays.resize(RSE::ARRAY_MAX);
+        arrays[RSE::ARRAY_VERTEX] = positions;
+        arrays[RSE::ARRAY_NORMAL] = normals;
+        arrays[RSE::ARRAY_TANGENT] = tangents;
+        shapes.push_back(arrays);
+    }
+    return true;
+}
+
+bool pack_skin(const scoundrill_mesh_deformation &deformation, uint32_t count, Array &arrays) {
+    if (!deformation.joint_count) {
+        return true;
+    }
+    PackedInt32Array joints;
+    PackedFloat32Array weights;
+    joints.resize(size_t(count) * 4);
+    weights.resize(size_t(count) * 4);
+    auto *joint_out = joints.ptrw();
+    auto *weight_out = weights.ptrw();
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto &skin = deformation.skin[i];
+        float total = 0;
+        for (uint32_t j = 0; j < 4; ++j) {
+            const float weight = skin.weights[j];
+            if (skin.joints[j] >= deformation.joint_count || !std::isfinite(weight) || weight < 0 || weight > 1) {
+                return false;
+            }
+            joint_out[i * 4 + j] = skin.joints[j];
+            weight_out[i * 4 + j] = weight;
+            total += weight;
+        }
+        if (std::abs(total - 1) > 0.0001f) {
+            return false;
+        }
+    }
+    arrays[RSE::ARRAY_BONES] = joints;
+    arrays[RSE::ARRAY_WEIGHTS] = weights;
+    return true;
+}
+
+scoundrill_position abi_vector(const Vector3 &value) {
+    return {value.x, value.y, value.z};
+}
+
+Vector2 unpack_octahedron(const uint8_t *bytes) {
+    uint16_t coords[2];
+    std::memcpy(coords, bytes, sizeof(coords));
+    return {coords[0] / 65535.0f, coords[1] / 65535.0f};
 }
 
 bool finite_color(scoundrill_color color) {
@@ -145,7 +237,12 @@ public:
         view.set_camera(3.0f, 0.1f, 100.0f, Transform3D(Basis(), Vector3(0, 0, 3)));
     }
 
-    ~EditingScene() { flush_updates(); }
+    ~EditingScene() {
+        flush_updates();
+        if (handoff_probe.is_valid()) {
+            gpu().free_rid(handoff_probe);
+        }
+    }
 
     Result create_texture(uint32_t width, uint32_t height, const uint8_t *pixels,
             size_t stride, size_t length, Handle *out) {
@@ -257,7 +354,7 @@ public:
 
     Result create_mesh(const scoundrill_vertex *vertices, const scoundrill_position *normals,
             const scoundrill_tangent *tangents, uint32_t count, const uint32_t *indices,
-            uint32_t index_count, Handle *out) {
+            uint32_t index_count, Handle *out, const scoundrill_mesh_deformation *deformation = nullptr) {
         if (!out) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
@@ -271,14 +368,19 @@ public:
                 index_count > max_bytes / sizeof(uint32_t) || bool(normals) != bool(tangents)) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
+        if (deformation && (!shaded || (!deformation->joint_count && !deformation->morph_count) ||
+                bool(deformation->skin) != bool(deformation->joint_count) ||
+                bool(deformation->morphs) != bool(deformation->morph_count) ||
+                deformation->joint_count > 65536 ||
+                deformation->morph_count > max_bytes / vertex_bytes / count)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
         for (uint32_t i = 0; i < count; ++i) {
             if (!finite_position(vertices[i].position) ||
                     !std::isfinite(vertices[i].u) || !std::isfinite(vertices[i].v)) {
                 return SCOUNDRILL_RD_INVALID_ARGUMENT;
             }
-            if (shaded && (!finite_position(normals[i]) || vector(normals[i]).is_zero_approx() ||
-                    !finite_position(tangents[i].direction) || vector(tangents[i].direction).is_zero_approx() ||
-                    (tangents[i].handedness != 1 && tangents[i].handedness != -1))) {
+            if (shaded && !valid_vertex_frame(normals[i], tangents[i])) {
                 return SCOUNDRILL_RD_INVALID_ARGUMENT;
             }
         }
@@ -334,12 +436,20 @@ public:
             arrays[RSE::ARRAY_NORMAL] = normal_data;
             arrays[RSE::ARRAY_TANGENT] = tangent_data;
         }
+        Array shapes;
+        if (deformation) {
+            if (!pack_skin(*deformation, count, arrays) || !pack_morphs(*deformation, count, shapes)) {
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            }
+            mesh.joint_count = deformation->joint_count;
+            mesh.morph_count = deformation->morph_count;
+        }
         RenderingServerTypes::SurfaceData surface;
         if (RS::pack_surface_from_arrays(&surface, RSE::PRIMITIVE_TRIANGLES, arrays,
-                Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) != OK) {
+                shapes, Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) != OK) {
             return SCOUNDRILL_RD_DEVICE_ERROR;
         }
-        mesh.id = view.add_mesh(surface);
+        mesh.id = view.add_mesh(surface, mesh.morph_count);
         if (RSG::mesh_storage->mesh_get_surface_count(mesh.id) != 1) {
             view.remove_mesh(mesh.id);
             return SCOUNDRILL_RD_DEVICE_ERROR;
@@ -381,10 +491,17 @@ public:
         }
         const RID id = view.add_instance(mesh->id, Transform3D(Basis(), vector(position)));
         view.set_instance_material(id, material->id);
+        RID skeleton;
+        if (mesh->joint_count) {
+            skeleton = view.add_skeleton(id, mesh->joint_count);
+            for (uint32_t i = 0; i < mesh->joint_count; ++i) {
+                RSG::mesh_storage->skeleton_bone_set_transform(skeleton, i, Transform3D());
+            }
+        }
         ++mesh->users;
         ++material->users;
         *out = next_handle++;
-        instances.insert(*out, Instance{id, mesh_id, material_id});
+        instances.insert(*out, Instance{id, skeleton, mesh_id, material_id});
         return SCOUNDRILL_RD_OK;
     }
 
@@ -408,11 +525,72 @@ public:
 
     Result set_bounds(Handle id, scoundrill_position minimum, scoundrill_position extent) {
         const Instance *instance = instances.getptr(id);
-        if (!instance || !finite_position(minimum) || !finite_position(extent) ||
-                extent.x < 0 || extent.y < 0 || extent.z < 0) {
+        if (!instance || !valid_bounds(minimum, extent)) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         view.set_instance_bounds(instance->id, AABB(vector(minimum), vector(extent)));
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result set_deformation(Handle id, const scoundrill_transform *joints, uint32_t joint_count,
+            const float *weights, uint32_t morph_count, scoundrill_position minimum, scoundrill_position extent) {
+        const Instance *instance = instances.getptr(id);
+        if (!instance || !valid_bounds(minimum, extent) || (joint_count && !joints) ||
+                (morph_count && !weights)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const Mesh &mesh = *meshes.getptr(instance->mesh);
+        if (joint_count != mesh.joint_count || morph_count != mesh.morph_count ||
+                (!joint_count && !morph_count)) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        for (uint32_t i = 0; i < joint_count; ++i) {
+            if (!finite_pose(joints[i])) {
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            }
+        }
+        for (uint32_t i = 0; i < morph_count; ++i) {
+            if (!std::isfinite(weights[i])) {
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            }
+        }
+
+        for (uint32_t i = 0; i < joint_count; ++i) {
+            RSG::mesh_storage->skeleton_bone_set_transform(instance->skeleton, i, to_pose(joints[i]));
+        }
+        for (uint32_t i = 0; i < morph_count; ++i) {
+            view.set_morph_weight(instance->id, i, weights[i]);
+        }
+        view.set_instance_bounds(instance->id, AABB(vector(minimum), vector(extent)));
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result read_deformed(Handle id, scoundrill_deformed_vertex *vertices, size_t capacity) {
+        const Instance *instance = instances.getptr(id);
+        if (!instance || !vertices) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const Mesh &mesh = *meshes.getptr(instance->mesh);
+        const size_t count = mesh.positions.size();
+        if ((!mesh.joint_count && !mesh.morph_count) || capacity < count) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const RID buffer = view.deformed_vertex_buffer(instance->id);
+        if (!has_frame || !buffer.is_valid()) {
+            return SCOUNDRILL_RD_BUSY;
+        }
+        const PackedByteArray bytes = gpu().buffer_get_data(buffer);
+        const size_t position_bytes = count * sizeof(scoundrill_position);
+        if (size_t(bytes.size()) < position_bytes + count * 8) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            std::memcpy(&vertices[i].position, bytes.ptr() + i * sizeof(scoundrill_position), sizeof(scoundrill_position));
+            const uint8_t *frame = bytes.ptr() + position_bytes + i * 8;
+            vertices[i].normal = abi_vector(Vector3::octahedron_decode(unpack_octahedron(frame)));
+            auto &t = vertices[i].tangent;
+            t.direction = abi_vector(Vector3::octahedron_tangent_decode(unpack_octahedron(frame + 4), &t.handedness));
+        }
         return SCOUNDRILL_RD_OK;
     }
 
@@ -474,6 +652,9 @@ public:
     Result destroy(Handle id) {
         if (const Instance *instance = instances.getptr(id)) {
             view.remove_instance(instance->id);
+            if (instance->skeleton.is_valid()) {
+                view.remove_skeleton(instance->skeleton);
+            }
             --meshes.getptr(instance->mesh)->users;
             --materials.getptr(instance->material)->users;
             instances.erase(id);
@@ -522,13 +703,73 @@ public:
     }
 
     Result camera(float size, float near_clip, float far_clip, scoundrill_position position) {
+        const scoundrill_transform pose{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, position};
+        return camera_pose(size, near_clip, far_clip, &pose);
+    }
+
+    Result camera_pose(float size, float near_clip, float far_clip, const scoundrill_transform *pose) {
         if (!std::isfinite(size) || size <= 0 || !std::isfinite(near_clip) || near_clip <= 0 ||
-                !std::isfinite(far_clip) || far_clip <= near_clip || !finite_position(position)) {
+                !std::isfinite(far_clip) || far_clip <= near_clip || !pose || !finite_pose(*pose)) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
-        view.set_camera(size, near_clip, far_clip, Transform3D(Basis(), vector(position)));
+        view.set_camera(size, near_clip, far_clip, to_pose(*pose));
         return SCOUNDRILL_RD_OK;
     }
+
+    Result acquire_frame(scoundrill_vulkan_frame *out) {
+        if (!out) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        *out = {};
+        if (!has_frame || borrowed()) {
+            return SCOUNDRILL_RD_BUSY;
+        }
+        const RID frame = view.frame_texture();
+        if (!frame.is_valid()) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        if (!handoff_probe.is_valid()) {
+            RD::TextureFormat format;
+            format.format = gpu().texture_get_format(frame).format;
+            format.width = format.height = 1;
+            format.usage_bits = RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+            handoff_probe = gpu().texture_create(format, RD::TextureView());
+            if (!handoff_probe.is_valid()) {
+                return SCOUNDRILL_RD_DEVICE_ERROR;
+            }
+        }
+        // The graph synchronizes the render target and leaves its sole subresource
+        // in transfer-source layout. The consumer may now copy on the same queue.
+        if (gpu().texture_copy(frame, handoff_probe, Vector3(), Vector3(), Vector3(1, 1, 1),
+                0, 0, 0, 0) != OK) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        flush_updates();
+        const Vector2i size = view.dimensions();
+        *out = {
+            gpu().get_driver_resource(RD::DRIVER_RESOURCE_VULKAN_INSTANCE),
+            gpu().get_driver_resource(RD::DRIVER_RESOURCE_VULKAN_PHYSICAL_DEVICE),
+            gpu().get_driver_resource(RD::DRIVER_RESOURCE_VULKAN_DEVICE),
+            gpu().get_driver_resource(RD::DRIVER_RESOURCE_VULKAN_QUEUE),
+            gpu().get_driver_resource(RD::DRIVER_RESOURCE_VULKAN_IMAGE, frame),
+            uint32_t(gpu().get_driver_resource(RD::DRIVER_RESOURCE_QUEUE_FAMILY)),
+            uint32_t(gpu().get_driver_resource(RD::DRIVER_RESOURCE_VULKAN_IMAGE_NATIVE_TEXTURE_FORMAT, frame)),
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, uint32_t(size.x), uint32_t(size.y),
+        };
+        leased_queue = reinterpret_cast<VkQueue>(out->queue);
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result release_frame() {
+        if (!borrowed()) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        const VkResult result = vkQueueWaitIdle(leased_queue);
+        leased_queue = VK_NULL_HANDLE;
+        return result == VK_SUCCESS ? SCOUNDRILL_RD_OK : SCOUNDRILL_RD_DEVICE_ERROR;
+    }
+
+    bool borrowed() const { return leased_queue != VK_NULL_HANDLE; }
 
     Result render(double delta, scoundrill_frame_stats *stats) {
         if (!std::isfinite(delta) || delta < 0) {
@@ -572,6 +813,8 @@ private:
     HashMap<Handle, Instance> instances;
     HashMap<Handle, Light> lights;
     LocalVector<RID> staging_textures;
+    RID handoff_probe;
+    VkQueue leased_queue = VK_NULL_HANDLE;
     bool has_frame = false;
     uint64_t patch_bytes = 0;
 
@@ -604,19 +847,26 @@ private:
 EditingScene *editing_scene = nullptr;
 
 template <typename Action>
-Result edit(scoundrill_rd *device, const Action &action) {
+Result edit(scoundrill_rd *device, const Action &action, bool allow_borrowed = false) {
     Result status;
     const auto lock = lock_device(device, status);
     if (status != SCOUNDRILL_RD_OK) {
         return status;
     }
-    return editing_scene ? action(*editing_scene) : SCOUNDRILL_RD_INVALID_ARGUMENT;
+    if (!editing_scene) {
+        return SCOUNDRILL_RD_INVALID_ARGUMENT;
+    }
+    return editing_scene->borrowed() && !allow_borrowed ? SCOUNDRILL_RD_BUSY : action(*editing_scene);
 }
 
 } // namespace
 
 bool editing_scene_active() {
     return editing_scene != nullptr;
+}
+
+bool editing_frame_borrowed() {
+    return editing_scene && editing_scene->borrowed();
 }
 
 void close_editing_scene() {
@@ -779,4 +1029,41 @@ Result scoundrill_rd_instance_set_transform(scoundrill_rd *device, Handle instan
 Result scoundrill_rd_instance_set_bounds(scoundrill_rd *device, Handle instance,
         scoundrill_position minimum, scoundrill_position extent) {
     return edit(device, [&](EditingScene &scene) { return scene.set_bounds(instance, minimum, extent); });
+}
+
+Result scoundrill_rd_mesh_create_deformable(scoundrill_rd *device, const scoundrill_vertex *vertices,
+        const scoundrill_position *normals, const scoundrill_tangent *tangents, uint32_t vertex_count,
+        const uint32_t *indices, uint32_t index_count, const scoundrill_mesh_deformation *deformation, Handle *out) {
+    if (!deformation) {
+        return SCOUNDRILL_RD_INVALID_ARGUMENT;
+    }
+    return edit(device, [&](EditingScene &scene) {
+        return scene.create_mesh(vertices, normals, tangents, vertex_count, indices, index_count, out, deformation);
+    });
+}
+
+Result scoundrill_rd_instance_set_deformation(scoundrill_rd *device, Handle instance,
+        const scoundrill_transform *joints, uint32_t joint_count, const float *weights,
+        uint32_t morph_count, scoundrill_position minimum, scoundrill_position extent) {
+    return edit(device, [&](EditingScene &scene) {
+        return scene.set_deformation(instance, joints, joint_count, weights, morph_count, minimum, extent);
+    });
+}
+
+Result scoundrill_rd_instance_read_deformed(scoundrill_rd *device, Handle instance,
+        scoundrill_deformed_vertex *vertices, size_t capacity) {
+    return edit(device, [&](EditingScene &scene) { return scene.read_deformed(instance, vertices, capacity); });
+}
+
+Result scoundrill_rd_scene_camera_ortho_pose(scoundrill_rd *device, float size, float near_clip,
+        float far_clip, const scoundrill_transform *pose) {
+    return edit(device, [&](EditingScene &scene) { return scene.camera_pose(size, near_clip, far_clip, pose); });
+}
+
+Result scoundrill_rd_scene_acquire_vulkan_frame(scoundrill_rd *device, scoundrill_vulkan_frame *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.acquire_frame(out); }, true);
+}
+
+Result scoundrill_rd_scene_release_vulkan_frame(scoundrill_rd *device) {
+    return edit(device, [](EditingScene &scene) { return scene.release_frame(); }, true);
 }

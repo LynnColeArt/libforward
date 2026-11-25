@@ -34,5 +34,11 @@
         scoundrill_rd_mesh_create_shaded;
         scoundrill_rd_instance_set_transform;
         scoundrill_rd_instance_set_bounds;
+        scoundrill_rd_mesh_create_deformable;
+        scoundrill_rd_instance_set_deformation;
+        scoundrill_rd_instance_read_deformed;
+        scoundrill_rd_scene_camera_ortho_pose;
+        scoundrill_rd_scene_acquire_vulkan_frame;
+        scoundrill_rd_scene_release_vulkan_frame;
     local: *;
 };

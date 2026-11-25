@@ -179,6 +179,9 @@ scoundrill_rd_result scoundrill_rd_destroy(scoundrill_rd *device) {
     if (status != SCOUNDRILL_RD_OK) {
         return status;
     }
+    if (editing_frame_borrowed()) {
+        return SCOUNDRILL_RD_BUSY;
+    }
     close_editing_scene();
     delete device;
     active_device = nullptr;
@@ -262,6 +265,9 @@ scoundrill_rd_result scoundrill_rd_clear_rgba8(scoundrill_rd *device,
     const auto status = check_device(device);
     if (status != SCOUNDRILL_RD_OK) {
         return status;
+    }
+    if (editing_frame_borrowed()) {
+        return SCOUNDRILL_RD_BUSY;
     }
     RenderingDevice &rd = *device->device;
     RenderingDevice::TextureFormat format;

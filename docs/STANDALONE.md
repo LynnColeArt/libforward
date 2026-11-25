@@ -149,5 +149,67 @@ is outside the GPU timestamp interval.
 | 1280 × 720 | 0.414 ms | 0.429 ms | 52.82 MiB | 14.20 MiB |
 | 1920 × 1080 | 0.484 ms | 0.489 ms | 76.26 MiB | 26.51 MiB |
 
-Skinning, morph targets, GPU image handoff and application presentation
-remain open.
+## Deformation and Vulkan image handoff
+
+Upload a deformable mesh with four joint indices and finite weights per
+vertex, absolute morph targets, and float32 positions, normals and tangents.
+The host resolves joint transforms with the inverse bind included, and supplies
+a conservative posed mesh-local culling box. Each instance owns its pose.
+Godot blends the morphs before skinning and packs skin weights as UNORM16.
+Morph target directions participate in the blend. Tangent handedness comes
+from the base mesh. The GPU vertex readback is a diagnostic for a deformable
+instance drawn in the completed frame.
+
+After rendering, acquire a Vulkan frame lease on the renderer owner thread.
+The producer completes a transfer-source transition before returning. Copy the
+image using the returned graphics queue and keep the source in
+`VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL`, with its existing ownership. The host
+owns the destination. Release on the renderer owner thread after the consumer
+submits, allowing the library to wait for that queue before editing, rendering,
+or destroying the scene. This is a synchronous same-device copy path.
+Application viewport and swapchain integration remain open.
+
+Build both authoring tests with Zig 0.16 and the Vulkan loader development
+headers. Set `renderer_out` to the standalone build directory.
+
+```sh
+for host in deformation character; do
+  zig build-exe "tests/authoring/$host.zig" tests/authoring/vulkan_consumer.c \
+    -I standalone -I tests/authoring -L "$renderer_out" \
+    -lscoundrill_renderer -lc -lvulkan -rpath "$renderer_out" \
+    -femit-bin="$renderer_out/$host"
+done
+env -u DISPLAY -u WAYLAND_DISPLAY "$renderer_out/deformation"
+```
+
+The analytical mesh checks morph-then-skin positions, normals, tangents and
+handedness on the GPU. On the RTX 4070 it measured 0.03 µm maximum component
+error against the expected packed weights and 9.13 µm against ideal float
+weights. The consumer image matched all 76,800 RGB pixels. The test also
+checks that the lease prevents render, resize and device destruction, and
+that rendering can resume after release.
+
+For the local workload, use a GLB or VRM with embedded base colors, a skinned
+body with indexed triangles sharing vertex streams, and a named jaw morph.
+The preparer uses NumPy and Pillow. Defaults select `Body`, `head` and
+`jawOpen`. It accepts overrides via `--body`, `--joint` and `--morph`.
+Keep the derived mesh and texture data in the private scratch directory.
+
+```sh
+fixture_root=$(mktemp -d /tmp/scoundrill-local-character.XXXXXX)
+python3 tests/authoring/prepare_character.py /absolute/path/to/character.vrm "$fixture_root/body"
+env -u DISPLAY -u WAYLAND_DISPLAY "$renderer_out/character" "$fixture_root/body"
+```
+
+The workload uploads the body once, then orbits the camera while driving the
+head joint and jaw morph. It uses the authored base colors and cutout
+thresholds with unlit shading. A 32 × 32 texture patch must stage 4,096 bytes
+and visibly change the rendered character. Validation reads back diagnostic
+frames. A separate final frame is copied to the consumer image entirely on
+the GPU. The printed GPU timing covers scene commands and excludes the
+diagnostic readback and consumer copy.
+
+On an RTX 4070 with NVIDIA 580.196.11, the local body had 29,430 triangles
+across seven surfaces and a 54-joint skin. The 1280 × 720 run measured a
+0.527 ms median GPU interval over 24 posed frames. The patch changed six
+pixels at that framing.

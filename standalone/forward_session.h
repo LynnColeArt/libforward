@@ -73,6 +73,9 @@ public:
         for (const RID &id : instances) {
             scene->free(id);
         }
+        for (const RID &id : skeletons) {
+            RSG::mesh_storage->skeleton_free(id);
+        }
         for (const RID &id : lights) {
             RSG::light_storage->light_free(id);
         }
@@ -131,10 +134,14 @@ public:
         return material;
     }
 
-    RID add_mesh(const RenderingServerTypes::SurfaceData &surface) {
+    RID add_mesh(const RenderingServerTypes::SurfaceData &surface, uint32_t morph_count = 0) {
         const RID mesh = RSG::mesh_storage->mesh_allocate();
         meshes.push_back(mesh);
         RSG::mesh_storage->mesh_initialize(mesh);
+        if (morph_count) {
+            RSG::mesh_storage->mesh_set_blend_shape_count(mesh, morph_count);
+            RSG::mesh_storage->mesh_set_blend_shape_mode(mesh, RSE::BLEND_SHAPE_MODE_NORMALIZED);
+        }
         RSG::mesh_storage->mesh_add_surface(mesh, surface);
         return mesh;
     }
@@ -181,6 +188,29 @@ public:
         instances.erase(instance);
     }
 
+    RID add_skeleton(RID instance, uint32_t joints) {
+        const RID id = RSG::mesh_storage->skeleton_allocate();
+        RSG::mesh_storage->skeleton_initialize(id);
+        RSG::mesh_storage->skeleton_allocate_data(id, joints);
+        skeletons.push_back(id);
+        scene->instance_attach_skeleton(instance, id);
+        return id;
+    }
+
+    void remove_skeleton(RID id) {
+        RSG::mesh_storage->skeleton_free(id);
+        skeletons.erase(id);
+    }
+
+    void set_morph_weight(RID instance, uint32_t target_index, float weight) {
+        scene->instance_set_blend_shape_weight(instance, target_index, weight);
+    }
+
+    RID deformed_vertex_buffer(RID instance) const {
+        return RendererRD::MeshStorage::get_singleton()->mesh_instance_get_deformed_vertex_buffer(
+            scene->instance_get_deformed_mesh(instance), 0);
+    }
+
     void set_instance_material(RID instance, RID material) {
         scene->instance_geometry_set_material_override(instance, material);
     }
@@ -194,6 +224,11 @@ public:
     }
 
     Vector2i dimensions() const { return size; }
+
+    RID frame_texture() const {
+        return RSG::texture_storage->texture_get_rd_texture(
+            RSG::texture_storage->render_target_get_texture(target));
+    }
 
     void set_camera(float width, float near_clip, float far_clip, const Transform3D &pose) {
         scene->camera_set_orthogonal(camera, width, near_clip, far_clip);
@@ -301,7 +336,7 @@ private:
     RendererSceneCull *scene;
     RendererCompositorRD *compositor;
     RID target, shadows, scenario, camera, environment;
-    LocalVector<RID> instances, lights, meshes, materials, shaders, textures, texture_backing;
+    LocalVector<RID> instances, lights, meshes, materials, shaders, textures, texture_backing, skeletons;
     Ref<RenderSceneBuffers> buffers;
     RenderViewHistory history;
 };

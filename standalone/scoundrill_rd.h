@@ -57,6 +57,30 @@ typedef struct scoundrill_tangent {
     float handedness;
 } scoundrill_tangent;
 
+typedef struct scoundrill_skin4 {
+    uint16_t joints[4];
+    float weights[4];
+} scoundrill_skin4;
+
+/* Absolute mesh-local target vectors, one entry per vertex. */
+typedef struct scoundrill_morph_target {
+    const scoundrill_position *positions;
+    const scoundrill_position *normals;
+    const scoundrill_tangent *tangents;
+} scoundrill_morph_target;
+
+typedef struct scoundrill_mesh_deformation {
+    uint32_t joint_count;
+    const scoundrill_skin4 *skin;
+    uint32_t morph_count;
+    const scoundrill_morph_target *morphs;
+} scoundrill_mesh_deformation;
+
+typedef struct scoundrill_deformed_vertex {
+    scoundrill_position position, normal;
+    scoundrill_tangent tangent;
+} scoundrill_deformed_vertex;
+
 typedef struct scoundrill_transform {
     scoundrill_position x_axis, y_axis, z_axis, origin;
 } scoundrill_transform;
@@ -83,6 +107,12 @@ typedef struct scoundrill_light {
     uint32_t shadows;
 } scoundrill_light;
 
+/* Borrowed native handles, valid until release. Graphics queue copy-out only. */
+typedef struct scoundrill_vulkan_frame {
+    uint64_t instance, physical_device, device, queue, image;
+    uint32_t queue_family, format, layout, width, height;
+} scoundrill_vulkan_frame;
+
 typedef struct scoundrill_frame_stats {
     uint64_t gpu_time_ns;
     uint64_t texture_bytes;
@@ -98,6 +128,14 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_resize(scoundrill_rd 
     uint32_t width, uint32_t height);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho(scoundrill_rd *device,
     float size, float near_clip, float far_clip, scoundrill_position position);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho_pose(scoundrill_rd *device,
+    float size, float near_clip, float far_clip, const scoundrill_transform *pose);
+/* The renderer completes its work on acquire. Use the returned queue to copy
+ * the image without changing its layout or ownership. Release waits for the
+ * consumer queue and allows editing, rendering, resize and destruction again. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_acquire_vulkan_frame(scoundrill_rd *device,
+    scoundrill_vulkan_frame *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_release_vulkan_frame(scoundrill_rd *device);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_environment(scoundrill_rd *device,
     const scoundrill_environment *environment);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_shadow_atlas(scoundrill_rd *device,
@@ -149,6 +187,12 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create_shaded(scoundri
     const scoundrill_vertex *vertices, const scoundrill_position *normals,
     const scoundrill_tangent *tangents, uint32_t vertex_count, const uint32_t *indices,
     uint32_t index_count, scoundrill_resource *out);
+/* Morphs are blended before skinning. Skin weights sum to one per vertex.
+ * Skin is NULL with zero joints. Morphs is NULL with zero targets. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create_deformable(scoundrill_rd *device,
+    const scoundrill_vertex *vertices, const scoundrill_position *normals,
+    const scoundrill_tangent *tangents, uint32_t vertex_count, const uint32_t *indices,
+    uint32_t index_count, const scoundrill_mesh_deformation *deformation, scoundrill_resource *out);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_positions(scoundrill_rd *device,
     scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions, uint32_t count);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_create(scoundrill_rd *device,
@@ -162,6 +206,16 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_transform(scou
 /* A conservative local-space bounds override, useful for matching authored culling bounds. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_bounds(scoundrill_rd *device,
     scoundrill_resource instance, scoundrill_position minimum, scoundrill_position extent);
+
+/* Joint transforms map bind mesh space to posed mesh space and include inverse bind.
+ * Morph weights use base * (1 - sum(weights)) + sum(target[i] * weights[i]).
+ * The caller supplies conservative posed bounds in mesh-local space. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_set_deformation(scoundrill_rd *device,
+    scoundrill_resource instance, const scoundrill_transform *joints, uint32_t joint_count,
+    const float *weights, uint32_t morph_count, scoundrill_position minimum, scoundrill_position extent);
+/* Diagnostic GPU readback for a deformable instance drawn in the completed frame. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_read_deformed(scoundrill_rd *device,
+    scoundrill_resource instance, scoundrill_deformed_vertex *vertices, size_t capacity);
 
 /* Referenced resources return BUSY. Closing the scene invalidates all its handles. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_resource_destroy(scoundrill_rd *device,
