@@ -28,6 +28,11 @@ Programs and input shader text are trusted host code, not project-supplied code.
 Shader authors remain responsible for bounds and avoiding data races within a
 kernel; ABI validation is not a sandbox or a general shader verifier.
 
+Set `SCOUNDRILL_COMPUTE_TRACE=1` when diagnosing trusted host shaders. Rejected
+compilations print compiler diagnostics to stderr, and reflection mismatches
+print the observed binding and push-constant layout. Diagnostics are disabled
+when the variable is absent; return codes and the ABI are unchanged.
+
 Build the library with the existing pinned-source build procedure, then run:
 
 ```sh

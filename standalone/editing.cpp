@@ -6,6 +6,8 @@
 #include "thirdparty/spirv-reflect/spirv_reflect.h"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -417,6 +419,15 @@ public:
             }
             return true;
         }();
+        if (!valid && std::getenv("SCOUNDRILL_COMPUTE_TRACE")) {
+            std::fprintf(stderr, "compute reflection mismatch: bindings %u/%u, push %u/%u, entries %u\n", module.descriptor_binding_count, count,
+                module.push_constant_block_count ? module.push_constant_blocks[0].size : 0, push_size, module.entry_point_count);
+            for (uint32_t i = 0; i < module.descriptor_binding_count; ++i) {
+                const auto &d = module.descriptor_bindings[i];
+                std::fprintf(stderr, "  binding %u set %u count %u type %u format %u\n",
+                    d.binding, d.set, d.count, unsigned(d.descriptor_type), unsigned(d.image.image_format));
+            }
+        }
         spvReflectDestroyShaderModule(&module);
         return valid;
     }
@@ -448,7 +459,13 @@ public:
         stage.shader_stage = RD::SHADER_STAGE_COMPUTE;
         stage.spirv = gpu().shader_compile_spirv_from_source(stage.shader_stage,
             String::utf8(source, length), RD::SHADER_LANGUAGE_GLSL, &error);
-        if (stage.spirv.is_empty() || !validate_compute(stage.spirv, bindings, count, push_size)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        if (stage.spirv.is_empty()) {
+            if (std::getenv("SCOUNDRILL_COMPUTE_TRACE")) {
+                std::fprintf(stderr, "compute compilation failed: %s\n", error.utf8().get_data());
+            }
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        if (!validate_compute(stage.spirv, bindings, count, push_size)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
         Vector<RD::ShaderStageSPIRVData> stages; stages.push_back(stage);
         ComputeKernel kernel;
         kernel.code = stage.spirv;
