@@ -6,6 +6,19 @@ scene, camera, mesh, material and render target from inside that library.
 It rasterizes a synthetic triangle into a 96 × 96 offscreen image and verifies
 its color against the clear color.
 
+## Studio rendering
+
+A host can keep the same camera transform and select perspective (vertical field
+of view in degrees) or orthographic (vertical span in scene units). A rectangular
+area light accepts independent width and height in scene units. Godot normalizes
+its energy over the emitting area. A linear RGB float panorama supplies ambient
+and reflected light using Godot sky coordinates.
+
+The default output is RGBA8. Hosts that perform their own display transform can
+enable linear output before rendering, use 1, 2, 4 or 8 MSAA samples, and copy
+the resolved frame into a same-size RGBA16F GPU texture. The background has zero
+coverage. This path lets the host grade the lit scene and composite a backdrop.
+
 ## Build and run
 
 Use Linux x86-64 with GCC, Python 3.9 or later, GNU binutils and a Vulkan

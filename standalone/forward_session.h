@@ -66,10 +66,13 @@ public:
         config.set_target_size(size);
         config.set_internal_size(size);
         config.set_view_count(1);
+        config.set_msaa_3d(msaa);
         buffers->configure(&config);
     }
 
     ~ForwardSession() {
+        if (sky.is_valid()) scene->free(sky);
+        if (panorama.is_valid()) RSG::texture_storage->texture_free(panorama);
         for (const RID &id : instances) {
             scene->free(id);
         }
@@ -235,6 +238,19 @@ public:
         scene->camera_set_transform(camera, pose);
     }
 
+    void set_perspective(float degrees, float near_clip, float far_clip, const Transform3D &pose) {
+        scene->camera_set_perspective(camera, degrees, near_clip, far_clip);
+        scene->camera_set_transform(camera, pose);
+    }
+
+    void enable_linear_output() {
+        RSG::texture_storage->render_target_set_transparent(target, true);
+        RSG::texture_storage->render_target_set_use_hdr(target, true);
+        const Vector2i current = size;
+        size = Vector2i();
+        resize(current);
+    }
+
     void set_environment(const Color &background, const Color &ambient, float ambient_energy,
             float exposure, float white) {
         if (!environment.is_valid()) {
@@ -249,6 +265,39 @@ public:
         scene->environment_set_tonemap(environment, RSE::ENV_TONE_MAPPER_LINEAR, exposure, white);
     }
 
+    RSE::ViewportMSAA msaa = RSE::VIEWPORT_MSAA_DISABLED;
+    void set_samples(RSE::ViewportMSAA samples) {
+        if (samples == msaa) return;
+        msaa = samples;
+        const Vector2i current = size;
+        size = Vector2i();
+        resize(current);
+    }
+    RID sky, sky_material, panorama;
+    void set_panorama(const float *rgb, int width, int height) {
+        if (!environment.is_valid()) set_environment(Color(0, 0, 0, 0), Color(1, 1, 1), 1, 1, 1);
+        PackedByteArray storage;
+        storage.resize(int64_t(width) * height * 3 * sizeof(float));
+        std::memcpy(storage.ptrw(), rgb, storage.size());
+        Ref<Image> image = Image::create_from_data(width, height, false, Image::FORMAT_RGBF, storage);
+        if (!sky.is_valid()) {
+            sky = scene->sky_allocate();
+            scene->sky_initialize(sky);
+            sky_material = add_material("shader_type sky; uniform sampler2D panorama : filter_linear, repeat_enable; void sky(){ COLOR = texture(panorama, SKY_COORDS).rgb; }");
+            scene->sky_set_material(sky, sky_material);
+            scene->sky_set_radiance_size(sky, 128);
+            scene->sky_set_mode(sky, RSE::SKY_MODE_QUALITY);
+        }
+        const RID next = RSG::texture_storage->texture_allocate();
+        RSG::texture_storage->texture_2d_initialize(next, image);
+        RSG::material_storage->material_set_param(sky_material, "panorama", next);
+        if (panorama.is_valid()) RSG::texture_storage->texture_free(panorama);
+        panorama = next;
+        scene->environment_set_sky(environment, sky);
+        scene->environment_set_ambient_light(environment, Color(1,1,1), RSE::ENV_AMBIENT_SOURCE_SKY,
+            1.0, 1.0, RSE::ENV_REFLECTION_SOURCE_SKY);
+    }
+
     void set_shadow_atlas(int dimension, bool depth_16) {
         RSG::light_storage->shadow_atlas_set_size(shadows, dimension, depth_16);
     }
@@ -257,9 +306,12 @@ public:
         RSG::light_storage->shadow_atlas_set_quadrant_subdivision(shadows, quadrant, slots);
     }
 
-    RID add_light(bool directional) {
+    RID add_light(bool directional, bool area = false) {
         RID light;
-        if (directional) {
+        if (area) {
+            light = RSG::light_storage->area_light_allocate();
+            RSG::light_storage->area_light_initialize(light);
+        } else if (directional) {
             light = RSG::light_storage->directional_light_allocate();
             RSG::light_storage->directional_light_initialize(light);
         } else {

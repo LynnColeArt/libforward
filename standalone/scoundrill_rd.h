@@ -100,6 +100,7 @@ typedef struct scoundrill_environment {
 typedef enum scoundrill_light_kind {
     SCOUNDRILL_LIGHT_DIRECTIONAL = 0,
     SCOUNDRILL_LIGHT_SPOT = 1,
+    SCOUNDRILL_LIGHT_AREA = 2,
 } scoundrill_light_kind;
 
 typedef struct scoundrill_light {
@@ -134,6 +135,16 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho(scoundri
     float size, float near_clip, float far_clip, scoundrill_position position);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_ortho_pose(scoundrill_rd *device,
     float size, float near_clip, float far_clip, const scoundrill_transform *pose);
+/* Vertical FOV in degrees. Projection and camera transform are independent of viewport aspect. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_camera_perspective_pose(scoundrill_rd *device,
+    float vertical_fov, float near_clip, float far_clip, const scoundrill_transform *pose);
+/* Enable linear HDR output with transparent background before the first frame.
+ * A same-size RGBA16F storage texture can receive a GPU copy after rendering. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_msaa(scoundrill_rd *device, uint32_t samples);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_enable_linear_output(scoundrill_rd *device);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_copy_linear_output(scoundrill_rd *device, scoundrill_resource destination);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_light_set_area_size(scoundrill_rd *device,
+    scoundrill_resource light, float width, float height);
 /* The renderer completes its work on acquire. Submit copies or blits on the returned
  * queue on the owner thread without changing the source layout or ownership.
  * Release waits for the consumer queue and allows editing, rendering, resize and
@@ -145,6 +156,9 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_environment(scoun
     const scoundrill_environment *environment);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_shadow_atlas(scoundrill_rd *device,
     uint32_t size, uint32_t use_16_bits);
+/* Linear equirectangular RGB float environment in Godot sky coordinates. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_panorama(scoundrill_rd *device,
+    const float *rgb, uint32_t width, uint32_t height, size_t count);
 /* Zero slots disables a quadrant. Configure positional shadows before rendering. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_set_shadow_quadrant(scoundrill_rd *device,
     uint32_t quadrant, uint32_t slots);
@@ -176,6 +190,7 @@ typedef enum scoundrill_texture_format {
     SCOUNDRILL_TEXTURE_RGBA8 = 0,
     SCOUNDRILL_TEXTURE_RGBA32F = 1,
     SCOUNDRILL_TEXTURE_R32F = 2,
+    SCOUNDRILL_TEXTURE_RGBA16F = 3,
 } scoundrill_texture_format;
 typedef enum scoundrill_compute_binding_kind {
     SCOUNDRILL_BIND_STORAGE_IMAGE = 0,

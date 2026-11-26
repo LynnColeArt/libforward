@@ -198,6 +198,7 @@ bool valid_light(const scoundrill_light *light) {
     if (light->kind == SCOUNDRILL_LIGHT_DIRECTIONAL) {
         return true;
     }
+    if (light->kind == SCOUNDRILL_LIGHT_AREA) return std::isfinite(light->range) && light->range > 0;
     return light->kind == SCOUNDRILL_LIGHT_SPOT && std::isfinite(light->range) && light->range > 0 &&
         std::isfinite(light->spot_angle_degrees) && light->spot_angle_degrees > 0 &&
         light->spot_angle_degrees < 180;
@@ -327,6 +328,7 @@ public:
         switch (kind) {
             case SCOUNDRILL_TEXTURE_RGBA8: format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM; bytes = 4; break;
             case SCOUNDRILL_TEXTURE_RGBA32F: format.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT; bytes = 16; break;
+            case SCOUNDRILL_TEXTURE_RGBA16F: format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT; bytes = 8; break;
             case SCOUNDRILL_TEXTURE_R32F: format.format = RD::DATA_FORMAT_R32_SFLOAT; bytes = 4; break;
             default: return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
@@ -872,6 +874,13 @@ public:
         return SCOUNDRILL_RD_OK;
     }
 
+    Result panorama(const float *rgb, uint32_t width, uint32_t height, size_t count) {
+        if (!rgb || !valid_texture_size(width, height) || width != 2 * height ||
+                count != size_t(width) * height * 3) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        for (size_t i = 0; i < count; ++i) if (!std::isfinite(rgb[i]) || rgb[i] < 0) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        view.set_panorama(rgb, width, height);
+        return SCOUNDRILL_RD_OK;
+    }
     Result shadow_atlas(uint32_t size, uint32_t depth_16) {
         if (depth_16 > 1 || (size && ((size & (size - 1)) || !valid_view_size(size, size)))) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
@@ -897,11 +906,19 @@ public:
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         const bool directional = settings->kind == SCOUNDRILL_LIGHT_DIRECTIONAL;
-        const RID light = view.add_light(directional);
+        const RID light = view.add_light(directional, settings->kind == SCOUNDRILL_LIGHT_AREA);
         apply_light(light, *settings);
         const RID instance = view.add_instance(light, to_pose(settings->pose));
         *out = next_handle++;
         lights.insert(*out, Light{light, instance, settings->kind});
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result area_size(Handle id, float width, float height) {
+        const Light *l = lights.getptr(id);
+        if (!l || l->kind != SCOUNDRILL_LIGHT_AREA || !std::isfinite(width) || width <= 0 ||
+                !std::isfinite(height) || height <= 0) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        RSG::light_storage->light_area_set_size(l->light, Vector2(width, height));
         return SCOUNDRILL_RD_OK;
     }
 
@@ -992,15 +1009,50 @@ public:
         return camera_pose(size, near_clip, far_clip, &pose);
     }
 
-    Result camera_pose(float size, float near_clip, float far_clip, const scoundrill_transform *pose) {
+    Result camera_pose(float size, float near_clip, float far_clip, const scoundrill_transform *pose, bool perspective = false) {
         if (!std::isfinite(size) || size <= 0 || !std::isfinite(near_clip) || near_clip <= 0 ||
                 !std::isfinite(far_clip) || far_clip <= near_clip || !pose || !finite_pose(*pose)) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
-        view.set_camera(size, near_clip, far_clip, to_pose(*pose));
+        if (perspective) {
+            if (size >= 179) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            view.set_perspective(size, near_clip, far_clip, to_pose(*pose));
+        } else view.set_camera(size, near_clip, far_clip, to_pose(*pose));
         return SCOUNDRILL_RD_OK;
     }
 
+    Result set_samples(uint32_t samples) {
+        switch (samples) {
+            case 1: view.set_samples(RSE::VIEWPORT_MSAA_DISABLED); break;
+            case 2: view.set_samples(RSE::VIEWPORT_MSAA_2X); break;
+            case 4: view.set_samples(RSE::VIEWPORT_MSAA_4X); break;
+            case 8: view.set_samples(RSE::VIEWPORT_MSAA_8X); break;
+            default: return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        has_frame = false;
+        return SCOUNDRILL_RD_OK;
+    }
+    Result enable_linear() {
+        if (has_frame) return SCOUNDRILL_RD_BUSY;
+        if (handoff_probe.is_valid()) {
+            gpu().free_rid(handoff_probe);
+            handoff_probe = RID();
+        }
+        view.enable_linear_output();
+        linear_output = true;
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result copy_linear(Handle id) {
+        const Texture *dst = textures.getptr(id);
+        const auto size = view.dimensions();
+        if (!linear_output || !has_frame || !dst || dst->pixel_bytes != 8 ||
+                dst->width != uint32_t(size.x) || dst->height != uint32_t(size.y)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        return gpu().texture_copy(view.frame_texture(), dst->backing, Vector3(), Vector3(),
+            Vector3(size.x, size.y, 1), 0, 0, 0, 0) == OK ? SCOUNDRILL_RD_OK : SCOUNDRILL_RD_DEVICE_ERROR;
+    }
+
+    bool linear_output = false;
     Result acquire_frame(scoundrill_vulkan_frame *out) {
         if (!out) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
@@ -1061,7 +1113,7 @@ public:
         if (!std::isfinite(delta) || delta < 0) {
             return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
-        view.frame(delta, Color(0.02, 0.06, 0.13), stats != nullptr);
+        view.frame(delta, linear_output ? Color(0, 0, 0, 0) : Color(0.02, 0.06, 0.13), stats != nullptr);
         release_staging();
         has_frame = true;
         if (stats) {
@@ -1382,4 +1434,27 @@ Result scoundrill_rd_compute_dispatch(scoundrill_rd *device, Handle program, con
 Result scoundrill_rd_compute_rebind(scoundrill_rd *device, Handle prototype,
         const scoundrill_compute_binding *bindings, uint32_t count, Handle *out) {
     return edit(device, [&](EditingScene &scene) { return scene.rebind_compute(prototype, bindings, count, out); });
+}
+
+
+Result scoundrill_rd_scene_camera_perspective_pose(scoundrill_rd *device, float fov, float near_clip,
+        float far_clip, const scoundrill_transform *pose) {
+    return edit(device, [&](EditingScene &scene) { return scene.camera_pose(fov, near_clip, far_clip, pose, true); });
+}
+Result scoundrill_rd_scene_enable_linear_output(scoundrill_rd *device) {
+    return edit(device, [](EditingScene &scene) { return scene.enable_linear(); });
+}
+Result scoundrill_rd_scene_copy_linear_output(scoundrill_rd *device, Handle destination) {
+    return edit(device, [&](EditingScene &scene) { return scene.copy_linear(destination); });
+}
+Result scoundrill_rd_light_set_area_size(scoundrill_rd *device, Handle light, float width, float height) {
+    return edit(device, [&](EditingScene &scene) { return scene.area_size(light, width, height); });
+}
+
+Result scoundrill_rd_scene_set_panorama(scoundrill_rd *device, const float *rgb, uint32_t width, uint32_t height, size_t count) {
+    return edit(device, [&](EditingScene &scene) { return scene.panorama(rgb, width, height, count); });
+}
+
+Result scoundrill_rd_scene_set_msaa(scoundrill_rd *device, uint32_t samples) {
+    return edit(device, [&](EditingScene &scene) { return scene.set_samples(samples); });
 }

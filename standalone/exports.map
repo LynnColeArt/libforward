@@ -39,6 +39,12 @@
         scoundrill_rd_instance_set_deformation;
         scoundrill_rd_instance_read_deformed;
         scoundrill_rd_scene_camera_ortho_pose;
+        scoundrill_rd_scene_camera_perspective_pose;
+        scoundrill_rd_scene_enable_linear_output;
+        scoundrill_rd_scene_set_msaa;
+        scoundrill_rd_scene_copy_linear_output;
+        scoundrill_rd_scene_set_panorama;
+        scoundrill_rd_light_set_area_size;
         scoundrill_rd_scene_acquire_vulkan_frame;
         scoundrill_rd_scene_release_vulkan_frame;
         scoundrill_rd_storage_texture_create;
