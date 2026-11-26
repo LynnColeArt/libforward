@@ -36,3 +36,7 @@ No character models, private project files or training data are included here.
 
 New project material is MIT licensed. Godot and its retained third-party code
 keep their original notices; see [third-party information](THIRD_PARTY.md).
+
+The [persistent compute API](docs/COMPUTE.md) supplies storage textures/buffers and
+retained programs for host-owned GPU editing. Its synthetic hardware test is
+separate from real-character authoring and presentation qualification.

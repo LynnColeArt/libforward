@@ -41,5 +41,12 @@
         scoundrill_rd_scene_camera_ortho_pose;
         scoundrill_rd_scene_acquire_vulkan_frame;
         scoundrill_rd_scene_release_vulkan_frame;
+        scoundrill_rd_storage_texture_create;
+        scoundrill_rd_texture_read;
+        scoundrill_rd_storage_buffer_create;
+        scoundrill_rd_storage_buffer_update;
+        scoundrill_rd_compute_create;
+        scoundrill_rd_compute_dispatch;
+        scoundrill_rd_compute_rebind;
     local: *;
 };

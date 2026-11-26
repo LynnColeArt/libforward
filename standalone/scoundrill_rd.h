@@ -168,6 +168,56 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_texture_patch(scoundrill_rd
     scoundrill_resource texture, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
     const uint8_t *pixels, size_t stride, size_t length);
 
+/* Generic persistent compute resources. Product-specific graph/brush semantics stay
+ * in the host. Calls follow the scene owner-thread/borrow rules. Dispatch records
+ * work without a host fence; rendering and dependent dispatches order GPU access.
+ * Readback is an explicit synchronization boundary, not required by dispatch. */
+typedef enum scoundrill_texture_format {
+    SCOUNDRILL_TEXTURE_RGBA8 = 0,
+    SCOUNDRILL_TEXTURE_RGBA32F = 1,
+    SCOUNDRILL_TEXTURE_R32F = 2,
+} scoundrill_texture_format;
+typedef enum scoundrill_compute_binding_kind {
+    SCOUNDRILL_BIND_STORAGE_IMAGE = 0,
+    SCOUNDRILL_BIND_SAMPLED_NEAREST = 1,
+    SCOUNDRILL_BIND_SAMPLED_LINEAR = 2,
+    SCOUNDRILL_BIND_STORAGE_BUFFER = 3,
+} scoundrill_compute_binding_kind;
+typedef struct scoundrill_compute_binding {
+    uint32_t binding;
+    scoundrill_compute_binding_kind kind;
+    const scoundrill_resource *resources;
+    uint32_t count;
+} scoundrill_compute_binding;
+/* NULL data is allowed only with zero stride/length and leaves contents undefined.
+ * Dispatch must initialize outputs before use. Supplied rows are copied eagerly. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_storage_texture_create(scoundrill_rd *device,
+    uint32_t width, uint32_t height, scoundrill_texture_format format,
+    const uint8_t *data, size_t stride, size_t length, scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_texture_read(scoundrill_rd *device,
+    scoundrill_resource texture, uint8_t *bytes, size_t capacity);
+/* Storage buffer allocations are aligned and bounded to 128 MiB per resource. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_storage_buffer_create(scoundrill_rd *device,
+    const uint8_t *data, uint32_t length, scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_storage_buffer_update(scoundrill_rd *device,
+    scoundrill_resource buffer, uint32_t offset, const uint8_t *data, uint32_t length);
+/* GLSL compute source is trusted host code. Only descriptor set zero is exposed.
+ * Bindings and their resources are retained until program destruction. Resources
+ * cannot be destroyed while referenced. Push size is exact, aligned and <=128.
+ * Texture arrays are supported; buffer bindings contain exactly one resource. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_compute_create(scoundrill_rd *device,
+    const char *glsl, size_t length, const scoundrill_compute_binding *bindings,
+    uint32_t binding_count, uint32_t push_size, scoundrill_resource *out);
+/* New bindings share the existing compiled pipeline; this does not compile GLSL
+ * or wait the GPU. Either program may be destroyed independently. Driver resource
+ * retirement follows RenderingDevice frame fences, not a queue-idle per edit. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_compute_rebind(scoundrill_rd *device,
+    scoundrill_resource prototype, const scoundrill_compute_binding *bindings,
+    uint32_t binding_count, scoundrill_resource *out);
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_compute_dispatch(scoundrill_rd *device,
+    scoundrill_resource program, const void *push, uint32_t push_size,
+    uint32_t groups_x, uint32_t groups_y, uint32_t groups_z);
+
 /* The material samples RGBA8 as sRGB color, using nearest filtering. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_material_create_unlit(scoundrill_rd *device,
     scoundrill_resource texture, scoundrill_resource *out);

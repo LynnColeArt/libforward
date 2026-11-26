@@ -3,6 +3,7 @@
 #include "forward_session.h"
 
 #include "drivers/vulkan/godot_vulkan.h"
+#include "thirdparty/spirv-reflect/spirv_reflect.h"
 
 #include <cmath>
 #include <cstring>
@@ -21,6 +22,26 @@ constexpr char material_code[] =
 struct Texture {
     RID view, backing;
     uint32_t width = 0, height = 0, users = 0;
+    uint32_t pixel_bytes = 4;
+    bool byte_rgba = true;
+    bool compute_storage = false;
+};
+
+struct StorageBuffer {
+    RID id;
+    uint32_t size = 0, users = 0;
+};
+struct ComputeKernel {
+    RID shader, pipeline;
+    Vector<uint8_t> code;
+    uint32_t push_size = 0, users = 0;
+};
+struct ComputeProgram {
+    RID shader, pipeline, uniforms;
+    Handle kernel = 0;
+    LocalVector<RID> samplers;
+    LocalVector<Handle> dependencies;
+    uint32_t push_size = 0;
 };
 
 struct Material {
@@ -223,7 +244,7 @@ RID create_gpu_texture(uint32_t width, uint32_t height, const PackedByteArray &d
     format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT |
         RD::TEXTURE_USAGE_CAN_UPDATE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
     if (material_texture) {
-        format.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+        format.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
         format.shareable_formats.push_back(format.format);
         format.shareable_formats.push_back(RD::DATA_FORMAT_R8G8B8A8_SRGB);
     }
@@ -240,6 +261,9 @@ public:
 
     ~EditingScene() {
         flush_updates();
+        while (!programs.is_empty()) destroy(programs.begin()->key);
+        for (const auto &buffer : buffers) gpu().free_rid(buffer.value.id);
+        buffers.clear();
         if (handoff_probe.is_valid()) {
             gpu().free_rid(handoff_probe);
         }
@@ -260,6 +284,7 @@ public:
             return SCOUNDRILL_RD_DEVICE_ERROR;
         }
         const RID texture = view.attach_texture(backing);
+        if (!texture.is_valid()) { gpu().free_rid(backing); return SCOUNDRILL_RD_DEVICE_ERROR; }
         *out = next_handle++;
         textures.insert(*out, Texture{texture, backing, width, height, 0});
         return SCOUNDRILL_RD_OK;
@@ -268,6 +293,7 @@ public:
     Result patch_texture(Handle id, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
             const uint8_t *pixels, size_t stride, size_t length) {
         const Texture *texture = textures.getptr(id);
+        if (texture && !texture->byte_rgba) return SCOUNDRILL_RD_INVALID_ARGUMENT;
         PackedByteArray data;
         if (!texture || x >= texture->width || y >= texture->height ||
                 width > texture->width - x || height > texture->height - y ||
@@ -286,6 +312,228 @@ public:
         }
         staging_textures.push_back(staging);
         patch_bytes += data.size();
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result storage_texture(uint32_t width, uint32_t height, scoundrill_texture_format kind,
+            const uint8_t *data, size_t stride, size_t length, Handle *out) {
+        if (!out) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        *out = 0;
+        if (!valid_texture_size(width, height)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        RD::TextureFormat format;
+        uint32_t bytes;
+        switch (kind) {
+            case SCOUNDRILL_TEXTURE_RGBA8: format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM; bytes = 4; break;
+            case SCOUNDRILL_TEXTURE_RGBA32F: format.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT; bytes = 16; break;
+            case SCOUNDRILL_TEXTURE_R32F: format.format = RD::DATA_FORMAT_R32_SFLOAT; bytes = 4; break;
+            default: return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        format.width = width; format.height = height;
+        format.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT |
+            RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_UPDATE_BIT;
+        format.shareable_formats.push_back(format.format);
+        if (kind == SCOUNDRILL_TEXTURE_RGBA8) format.shareable_formats.push_back(RD::DATA_FORMAT_R8G8B8A8_SRGB);
+        Vector<PackedByteArray> layers;
+        if (data) {
+            const size_t row = size_t(width) * bytes;
+            if (stride < row || length < row || height - 1 > (length - row) / stride || row * height > INT32_MAX)
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            PackedByteArray packed; packed.resize(row * height);
+            for (uint32_t y = 0; y < height; ++y) std::memcpy(packed.ptrw() + y * row, data + y * stride, row);
+            layers.push_back(packed);
+        } else if (stride || length) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        const RID backing = gpu().texture_create(format, RD::TextureView(), layers);
+        if (!backing.is_valid()) return SCOUNDRILL_RD_DEVICE_ERROR;
+        const RID texture = view.attach_texture(backing);
+        if (!texture.is_valid()) { gpu().free_rid(backing); return SCOUNDRILL_RD_DEVICE_ERROR; }
+        *out = next_handle++;
+        textures.insert(*out, Texture{texture, backing, width, height, 0, bytes, kind == SCOUNDRILL_TEXTURE_RGBA8, true});
+        return SCOUNDRILL_RD_OK;
+    }
+    Result texture_read(Handle id, uint8_t *bytes, size_t capacity) {
+        const Texture *texture = textures.getptr(id);
+        if (!texture || !bytes || capacity < size_t(texture->width) * texture->height * texture->pixel_bytes)
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        const auto data = gpu().texture_get_data(texture->backing, 0);
+        const size_t expected = size_t(texture->width) * texture->height * texture->pixel_bytes;
+        if (size_t(data.size()) != expected) return SCOUNDRILL_RD_DEVICE_ERROR;
+        std::memcpy(bytes, data.ptr(), expected);
+        return SCOUNDRILL_RD_OK;
+    }
+    Result storage_buffer(const uint8_t *data, uint32_t length, Handle *out) {
+        if (!out) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        *out = 0;
+        if (!data || !length || length % 4 || length > 128u * 1024u * 1024u)
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        const RID id = gpu().storage_buffer_create(length, Span<uint8_t>(const_cast<uint8_t *>(data), length));
+        if (!id.is_valid()) return SCOUNDRILL_RD_DEVICE_ERROR;
+        *out = next_handle++;
+        buffers.insert(*out, StorageBuffer{id, length, 0});
+        return SCOUNDRILL_RD_OK;
+    }
+    Result buffer_update(Handle id, uint32_t offset, const uint8_t *data, uint32_t length) {
+        const auto *buffer = buffers.getptr(id);
+        if (!buffer || !data || !length || offset % 4 || length % 4 || offset > buffer->size || length > buffer->size - offset)
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        return gpu().buffer_update(buffer->id, offset, length, data) == OK ? SCOUNDRILL_RD_OK : SCOUNDRILL_RD_DEVICE_ERROR;
+    }
+    bool validate_compute(const Vector<uint8_t> &code, const scoundrill_compute_binding *bindings,
+            uint32_t count, uint32_t push_size) {
+        SpvReflectShaderModule module{};
+        if (spvReflectCreateShaderModule(code.size(), code.ptr(), &module) != SPV_REFLECT_RESULT_SUCCESS) return false;
+        const bool valid = [&]() {
+            if (module.entry_point_count != 1 || module.shader_stage != SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT ||
+                    module.descriptor_binding_count != count || module.push_constant_block_count > 1 ||
+                    (module.push_constant_block_count ? module.push_constant_blocks[0].size : 0) != push_size) return false;
+            const auto local = module.entry_points[0].local_size;
+            if (!local.x || !local.y || !local.z ||
+                    local.x > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X) ||
+                    local.y > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y) ||
+                    local.z > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z) ||
+                    uint64_t(local.x) * local.y * local.z > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_INVOCATIONS)) return false;
+            for (uint32_t i = 0; i < module.descriptor_binding_count; ++i) {
+                const auto &desc = module.descriptor_bindings[i];
+                if (desc.set != 0) return false;
+                const scoundrill_compute_binding *binding = nullptr;
+                for (uint32_t j = 0; j < count; ++j) if (bindings[j].binding == desc.binding) binding = &bindings[j];
+                if (!binding || binding->count != desc.count) return false;
+                if (binding->kind == SCOUNDRILL_BIND_STORAGE_BUFFER) {
+                    if (desc.descriptor_type != SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                            buffers.getptr(binding->resources[0])->size < desc.block.size) return false;
+                } else {
+                    const auto expected = binding->kind == SCOUNDRILL_BIND_STORAGE_IMAGE ?
+                        SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE : SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    if (desc.descriptor_type != expected || desc.image.dim != SpvDim2D || desc.image.arrayed || desc.image.ms) return false;
+                    if (binding->kind == SCOUNDRILL_BIND_STORAGE_IMAGE) {
+                        const auto expected_format = desc.image.image_format == SpvImageFormatRgba8 ? RD::DATA_FORMAT_R8G8B8A8_UNORM :
+                            desc.image.image_format == SpvImageFormatRgba32f ? RD::DATA_FORMAT_R32G32B32A32_SFLOAT :
+                            desc.image.image_format == SpvImageFormatR32f ? RD::DATA_FORMAT_R32_SFLOAT : RD::DATA_FORMAT_MAX;
+                        for (uint32_t j = 0; j < binding->count; ++j) {
+                            const RID texture = textures.getptr(binding->resources[j])->backing;
+                            if (gpu().texture_get_format(texture).format != expected_format) return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }();
+        spvReflectDestroyShaderModule(&module);
+        return valid;
+    }
+    bool compute_arguments(const scoundrill_compute_binding *bindings, uint32_t count) {
+        if (!bindings || !count || count > 64) return false;
+        // Validate handles before compilation or GPU allocations. Duplicate bindings
+        // and unsupported kinds must not reach RenderingDevice's assertions.
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto &binding = bindings[i];
+            if (!binding.resources || !binding.count || binding.count > 128 || binding.binding > 63 ||
+                    binding.kind < SCOUNDRILL_BIND_STORAGE_IMAGE || binding.kind > SCOUNDRILL_BIND_STORAGE_BUFFER ||
+                    (binding.kind == SCOUNDRILL_BIND_STORAGE_BUFFER && binding.count != 1)) return false;
+            for (uint32_t j = 0; j < i; ++j) if (binding.binding == bindings[j].binding) return false;
+            for (uint32_t j = 0; j < binding.count; ++j) {
+                if (binding.kind == SCOUNDRILL_BIND_STORAGE_BUFFER ? !buffers.has(binding.resources[j]) : !textures.has(binding.resources[j]))
+                    return false;
+            }
+        }
+        return true;
+    }
+    Result compute_create(const char *source, size_t length, const scoundrill_compute_binding *bindings,
+            uint32_t count, uint32_t push_size, Handle *out) {
+        if (!out) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        *out = 0;
+        if (!source || !length || length > 1024 * 1024 || push_size > 128 || push_size % 4 ||
+                !compute_arguments(bindings, count)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        String error;
+        RD::ShaderStageSPIRVData stage;
+        stage.shader_stage = RD::SHADER_STAGE_COMPUTE;
+        stage.spirv = gpu().shader_compile_spirv_from_source(stage.shader_stage,
+            String::utf8(source, length), RD::SHADER_LANGUAGE_GLSL, &error);
+        if (stage.spirv.is_empty() || !validate_compute(stage.spirv, bindings, count, push_size)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        Vector<RD::ShaderStageSPIRVData> stages; stages.push_back(stage);
+        ComputeKernel kernel;
+        kernel.code = stage.spirv;
+        kernel.push_size = push_size;
+        kernel.shader = gpu().shader_create_from_spirv(stages, "host-compute");
+        if (!kernel.shader.is_valid()) return SCOUNDRILL_RD_DEVICE_ERROR;
+        kernel.pipeline = gpu().compute_pipeline_create(kernel.shader);
+        if (!kernel.pipeline.is_valid()) { gpu().free_rid(kernel.shader); return SCOUNDRILL_RD_DEVICE_ERROR; }
+        const Handle handle = next_handle++;
+        kernels.insert(handle, kernel);
+        const Result result = bind_compute(handle, bindings, count, out);
+        if (result != SCOUNDRILL_RD_OK) {
+            gpu().free_rid(kernel.pipeline); gpu().free_rid(kernel.shader);
+            kernels.erase(handle);
+        }
+        return result;
+    }
+    Result rebind_compute(Handle prototype, const scoundrill_compute_binding *bindings, uint32_t count, Handle *out) {
+        if (!out) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        *out = 0;
+        const auto *program = programs.getptr(prototype);
+        if (!program) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        return bind_compute(program->kernel, bindings, count, out);
+    }
+    Result bind_compute(Handle kernel_handle, const scoundrill_compute_binding *bindings, uint32_t count, Handle *out) {
+        auto *kernel = kernels.getptr(kernel_handle);
+        if (!compute_arguments(bindings, count) || !validate_compute(kernel->code, bindings, count, kernel->push_size))
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        ComputeProgram program;
+        program.kernel = kernel_handle;
+        program.shader = kernel->shader;
+        program.pipeline = kernel->pipeline;
+        program.push_size = kernel->push_size;
+        Vector<RD::Uniform> uniforms;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto &binding = bindings[i];
+            RD::Uniform uniform;
+            uniform.binding = binding.binding;
+            uniform.uniform_type = binding.kind == SCOUNDRILL_BIND_STORAGE_BUFFER ? RD::UNIFORM_TYPE_STORAGE_BUFFER :
+                binding.kind == SCOUNDRILL_BIND_STORAGE_IMAGE ? RD::UNIFORM_TYPE_IMAGE : RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+            RID sampler;
+            if (binding.kind == SCOUNDRILL_BIND_SAMPLED_LINEAR || binding.kind == SCOUNDRILL_BIND_SAMPLED_NEAREST) {
+                RD::SamplerState state;
+                if (binding.kind == SCOUNDRILL_BIND_SAMPLED_LINEAR) state.min_filter = state.mag_filter = RD::SAMPLER_FILTER_LINEAR;
+                sampler = gpu().sampler_create(state);
+                if (!sampler.is_valid()) {
+                    for (RID previous : program.samplers) gpu().free_rid(previous);
+                    return SCOUNDRILL_RD_DEVICE_ERROR;
+                }
+                program.samplers.push_back(sampler);
+            }
+            for (uint32_t j = 0; j < binding.count; ++j) {
+                const Handle handle = binding.resources[j];
+                if (sampler.is_valid()) uniform.append_id(sampler);
+                uniform.append_id(binding.kind == SCOUNDRILL_BIND_STORAGE_BUFFER ? buffers.getptr(handle)->id : textures.getptr(handle)->backing);
+                program.dependencies.push_back(handle);
+            }
+            uniforms.push_back(uniform);
+        }
+        program.uniforms = gpu().uniform_set_create(uniforms, program.shader, 0);
+        if (!program.uniforms.is_valid()) {
+            for (RID sampler : program.samplers) gpu().free_rid(sampler);
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        for (Handle handle : program.dependencies) {
+            if (auto *buffer = buffers.getptr(handle)) ++buffer->users;
+            else ++textures.getptr(handle)->users;
+        }
+        ++kernel->users;
+        *out = next_handle++;
+        programs.insert(*out, program);
+        return SCOUNDRILL_RD_OK;
+    }
+    Result dispatch(Handle id, const void *push, uint32_t push_size, uint32_t x, uint32_t y, uint32_t z) {
+        const ComputeProgram *program = programs.getptr(id);
+        if (!program || push_size != program->push_size || (push_size && !push) || !x || !y || !z ||
+                x > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_X) ||
+                y > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_Y) ||
+                z > gpu().limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_COUNT_Z)) return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        const auto list = gpu().compute_list_begin();
+        gpu().compute_list_bind_compute_pipeline(list, program->pipeline);
+        gpu().compute_list_bind_uniform_set(list, program->uniforms, 0);
+        if (push_size) gpu().compute_list_set_push_constant(list, push, push_size);
+        gpu().compute_list_dispatch(list, x, y, z);
+        gpu().compute_list_end();
         return SCOUNDRILL_RD_OK;
     }
 
@@ -651,7 +899,26 @@ public:
     }
 
     Result destroy(Handle id) {
-        if (const Instance *instance = instances.getptr(id)) {
+        if (const ComputeProgram *program = programs.getptr(id)) {
+            // RenderingDevice defers driver resource deletion until its frame
+            // fences permit it; editing must not queue-idle to retire bindings.
+            gpu().free_rid(program->uniforms);
+            for (RID sampler : program->samplers) gpu().free_rid(sampler);
+            auto *kernel = kernels.getptr(program->kernel);
+            if (--kernel->users == 0) {
+                gpu().free_rid(kernel->pipeline); gpu().free_rid(kernel->shader);
+                kernels.erase(program->kernel);
+            }
+            for (Handle dependency : program->dependencies) {
+                if (auto *buffer = buffers.getptr(dependency)) --buffer->users;
+                else --textures.getptr(dependency)->users;
+            }
+            programs.erase(id);
+        } else if (const StorageBuffer *buffer = buffers.getptr(id)) {
+            if (buffer->users) return SCOUNDRILL_RD_BUSY;
+            gpu().free_rid(buffer->id);
+            buffers.erase(id);
+        } else if (const Instance *instance = instances.getptr(id)) {
             view.remove_instance(instance->id);
             if (instance->skeleton.is_valid()) {
                 view.remove_skeleton(instance->skeleton);
@@ -679,7 +946,7 @@ public:
             if (texture->users) {
                 return SCOUNDRILL_RD_BUSY;
             }
-            flush_updates();
+            if (!texture->compute_storage) flush_updates();
             view.remove_texture(texture->view, texture->backing);
             textures.erase(id);
         } else if (const Light *light = lights.getptr(id)) {
@@ -810,6 +1077,9 @@ public:
 private:
     ForwardSession view;
     HashMap<Handle, Texture> textures;
+    HashMap<Handle, StorageBuffer> buffers;
+    HashMap<Handle, ComputeProgram> programs;
+    HashMap<Handle, ComputeKernel> kernels;
     HashMap<Handle, Material> materials;
     HashMap<Handle, Mesh> meshes;
     HashMap<Handle, Instance> instances;
@@ -1068,4 +1338,31 @@ Result scoundrill_rd_scene_acquire_vulkan_frame(scoundrill_rd *device, scoundril
 
 Result scoundrill_rd_scene_release_vulkan_frame(scoundrill_rd *device) {
     return edit(device, [](EditingScene &scene) { return scene.release_frame(); }, true);
+}
+
+Result scoundrill_rd_storage_texture_create(scoundrill_rd *device, uint32_t w, uint32_t h,
+        scoundrill_texture_format format, const uint8_t *data, size_t stride, size_t length, Handle *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.storage_texture(w, h, format, data, stride, length, out); });
+}
+Result scoundrill_rd_texture_read(scoundrill_rd *device, Handle texture, uint8_t *data, size_t capacity) {
+    return edit(device, [&](EditingScene &scene) { return scene.texture_read(texture, data, capacity); });
+}
+Result scoundrill_rd_storage_buffer_create(scoundrill_rd *device, const uint8_t *data, uint32_t length, Handle *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.storage_buffer(data, length, out); });
+}
+Result scoundrill_rd_storage_buffer_update(scoundrill_rd *device, Handle buffer, uint32_t offset, const uint8_t *data, uint32_t length) {
+    return edit(device, [&](EditingScene &scene) { return scene.buffer_update(buffer, offset, data, length); });
+}
+Result scoundrill_rd_compute_create(scoundrill_rd *device, const char *source, size_t length,
+        const scoundrill_compute_binding *bindings, uint32_t count, uint32_t push_size, Handle *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.compute_create(source, length, bindings, count, push_size, out); });
+}
+Result scoundrill_rd_compute_dispatch(scoundrill_rd *device, Handle program, const void *push,
+        uint32_t push_size, uint32_t x, uint32_t y, uint32_t z) {
+    return edit(device, [&](EditingScene &scene) { return scene.dispatch(program, push, push_size, x, y, z); });
+}
+
+Result scoundrill_rd_compute_rebind(scoundrill_rd *device, Handle prototype,
+        const scoundrill_compute_binding *bindings, uint32_t count, Handle *out) {
+    return edit(device, [&](EditingScene &scene) { return scene.rebind_compute(prototype, bindings, count, out); });
 }
