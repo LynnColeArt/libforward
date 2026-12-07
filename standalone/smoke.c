@@ -78,10 +78,13 @@ static int verify_shaded_update(scoundrill_rd *device) {
         fprintf(stderr, "Updated surface differs from a newly created shaded surface.\n");
         return 0;
     }
+    vertices[1].position.x = 0;
+    normals[1] = (scoundrill_position){0, 0, 1};
+    tangents[1] = (scoundrill_tangent){{1, 0, 0}, 1};
     const scoundrill_position full_positions[] = {vertices[0].position, vertices[1].position, vertices[2].position};
-    if (!require("update the complete shaded buffer", scoundrill_rd_mesh_update_shaded(device,
+    if (!require("restore the complete shaded buffer", scoundrill_rd_mesh_update_shaded(device,
                 reference_mesh, 0, full_positions, normals, tangents, 3), SCOUNDRILL_RD_OK) ||
-            !read_shaded_scene(device, edited, bytes) || memcmp(edited, reference, bytes) != 0 ||
+            !read_shaded_scene(device, edited, bytes) || memcmp(edited, original, bytes) != 0 ||
             !require("close shaded scene", scoundrill_rd_scene_close(device), SCOUNDRILL_RD_OK)) {
         return 0;
     }
