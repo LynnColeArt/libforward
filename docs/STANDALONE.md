@@ -95,7 +95,7 @@ or destroying its device invalidates all scene handles.
 
 The editable surface supports indexed clockwise triangles, float32
 positions and UVs, and optional per-vertex normals and tangents with
-handedness. It uses the same packing code as stock Godot. Position updates
+handedness. It uses the uncompressed layout of the pinned Godot revision. Position updates
 write a contiguous vertex range, preserve the other attributes, and
 recompute the mesh bounds for all its instances. Use
 `scoundrill_rd_mesh_update_shaded` to update positions, normals and tangents
@@ -103,7 +103,9 @@ together on a CPU-shaded mesh while keeping its UVs, indices and resource
 handles. Inputs are validated as one update. GPU-morphed and skinned meshes
 continue to use their existing deformation API. The smoke test compares
 partial and full updates against a rebuilt, normally shaded reference and
-checks that invalid updates leave the result unchanged.
+checks that invalid updates leave the result unchanged. Packed positions are
+float32 triples, and each shaded vertex adds eight bytes of octahedral normal
+and tangent data. Existing meshes keep their UV and index buffers.
 The instance API accepts a
 column-basis transform and can override local culling bounds.
 
@@ -124,6 +126,16 @@ calling thread. Optional RGBA8 readback copies the completed frame into a
 caller-owned buffer. A frame stats pointer requests GPU timestamps and the
 device's texture and buffer byte counts. Patch payload bytes are counted
 since the previous render call.
+
+For CPU attribution, register `scoundrill_rd_set_trace_sink` on the renderer
+owner thread. The sink receives synchronous spans in `CLOCK_MONOTONIC`
+nanoseconds. Keep the callback lightweight and unregister it before
+releasing its context. `mesh_update_shaded` reports the first vertex and
+count. `mesh_submit_region` reports the byte count and first vertex.
+`rd_buffer_update` and `rd_staging_copy` show upload work nested in the
+call that issued it. Scene render, compute dispatch, texture readback
+and Vulkan waits have separate spans. GPU timer results remain durations
+in the frame stats. Stage names and diagnostic values can evolve.
 
 Build the Zig editing host against the same library:
 
