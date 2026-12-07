@@ -3,6 +3,7 @@
 #include "forward_session.h"
 
 #include "drivers/vulkan/godot_vulkan.h"
+#include "servers/rendering/scoundrill_trace.h"
 #include "thirdparty/spirv-reflect/spirv_reflect.h"
 
 #include <cmath>
@@ -10,6 +11,40 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <time.h>
+
+namespace {
+
+thread_local scoundrill_rd_trace_sink trace_sink = nullptr;
+thread_local void *trace_context = nullptr;
+
+uint64_t trace_time() {
+    timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) {
+        return 0;
+    }
+    return uint64_t(time.tv_sec) * 1000000000 + time.tv_nsec;
+}
+
+} // namespace
+
+extern "C" uint64_t scoundrill_trace_begin() {
+    return trace_sink ? trace_time() : 0;
+}
+
+extern "C" void scoundrill_trace_end(const char *stage, uint64_t start, uint64_t a, uint64_t b) {
+    if (trace_sink) {
+        const uint64_t end = trace_time();
+        if (end >= start) {
+            trace_sink(trace_context, stage, start, end - start, a, b);
+        }
+    }
+}
+
+void scoundrill_rd_set_trace_sink(scoundrill_rd_trace_sink sink, void *context) {
+    trace_sink = sink;
+    trace_context = sink ? context : nullptr;
+}
 
 namespace {
 
@@ -751,45 +786,58 @@ public:
 
     Result update_shaded_mesh(Handle id, uint32_t first, const scoundrill_position *positions,
             const scoundrill_position *normals, const scoundrill_tangent *tangents, uint32_t count) {
-        Mesh *mesh = meshes.getptr(id);
-        if (!mesh || !mesh->shaded || mesh->joint_count || mesh->morph_count ||
-                !positions || !normals || !tangents || !count || first >= mesh->positions.size() ||
-                count > mesh->positions.size() - first) {
-            return SCOUNDRILL_RD_INVALID_ARGUMENT;
-        }
-        for (uint32_t i = 0; i < count; ++i) {
-            if (!finite_position(positions[i]) || !valid_vertex_frame(normals[i], tangents[i])) {
+        Mesh *mesh;
+        {
+            ScoundrillTraceScope trace("mesh_validate", first, count);
+            mesh = meshes.getptr(id);
+            if (!mesh || !mesh->shaded || mesh->joint_count || mesh->morph_count ||
+                    !positions || !normals || !tangents || !count || first >= mesh->positions.size() ||
+                    count > mesh->positions.size() - first) {
                 return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                if (!finite_position(positions[i]) || !valid_vertex_frame(normals[i], tangents[i])) {
+                    return SCOUNDRILL_RD_INVALID_ARGUMENT;
+                }
             }
         }
 
         PackedVector3Array position_data;
         PackedVector3Array normal_data;
         PackedFloat32Array tangent_data;
-        position_data.resize(count);
-        normal_data.resize(count);
-        tangent_data.resize(size_t(count) * 4);
-        auto *position_out = position_data.ptrw();
-        auto *normal_out = normal_data.ptrw();
-        auto *tangent_out = tangent_data.ptrw();
-        for (uint32_t i = 0; i < count; ++i) {
-            position_out[i] = vector(positions[i]);
-            normal_out[i] = vector(normals[i]);
-            const auto &tangent = tangents[i];
-            tangent_out[i * 4] = tangent.direction.x;
-            tangent_out[i * 4 + 1] = tangent.direction.y;
-            tangent_out[i * 4 + 2] = tangent.direction.z;
-            tangent_out[i * 4 + 3] = tangent.handedness;
+        {
+            ScoundrillTraceScope trace("mesh_allocate_host_inputs", uint64_t(count) * 40, 3);
+            position_data.resize(count);
+            normal_data.resize(count);
+            tangent_data.resize(size_t(count) * 4);
         }
-        Array arrays;
-        arrays.resize(RSE::ARRAY_MAX);
-        arrays[RSE::ARRAY_VERTEX] = position_data;
-        arrays[RSE::ARRAY_NORMAL] = normal_data;
-        arrays[RSE::ARRAY_TANGENT] = tangent_data;
+        {
+            ScoundrillTraceScope trace("mesh_copy_host_inputs", uint64_t(count) * 40, 0);
+            auto *position_out = position_data.ptrw();
+            auto *normal_out = normal_data.ptrw();
+            auto *tangent_out = tangent_data.ptrw();
+            for (uint32_t i = 0; i < count; ++i) {
+                position_out[i] = vector(positions[i]);
+                normal_out[i] = vector(normals[i]);
+                const auto &tangent = tangents[i];
+                tangent_out[i * 4] = tangent.direction.x;
+                tangent_out[i * 4 + 1] = tangent.direction.y;
+                tangent_out[i * 4 + 2] = tangent.direction.z;
+                tangent_out[i * 4 + 3] = tangent.handedness;
+            }
+        }
         RenderingServerTypes::SurfaceData packed;
-        if (RS::pack_surface_from_arrays(&packed, RSE::PRIMITIVE_POINTS, arrays,
-                Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) != OK) {
-            return SCOUNDRILL_RD_DEVICE_ERROR;
+        {
+            ScoundrillTraceScope trace("mesh_pack", uint64_t(count) * 20, count);
+            Array arrays;
+            arrays.resize(RSE::ARRAY_MAX);
+            arrays[RSE::ARRAY_VERTEX] = position_data;
+            arrays[RSE::ARRAY_NORMAL] = normal_data;
+            arrays[RSE::ARRAY_TANGENT] = tangent_data;
+            if (RS::pack_surface_from_arrays(&packed, RSE::PRIMITIVE_POINTS, arrays,
+                    Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) != OK) {
+                return SCOUNDRILL_RD_DEVICE_ERROR;
+            }
         }
         const uint32_t position_bytes = count * sizeof(scoundrill_position);
         const uint32_t frame_bytes = count * 8;
@@ -798,17 +846,31 @@ public:
         }
         // The stock uncompressed packer puts the float3 position stream first,
         // followed by pairs of packed octahedral normals and tangents.
-        if (first == 0 && count == mesh->positions.size()) {
-            RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0, 0, packed.vertex_data);
-        } else {
-            RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0,
-                first * sizeof(scoundrill_position), packed.vertex_data.slice(0, position_bytes));
-            RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0,
-                mesh->positions.size() * sizeof(scoundrill_position) + first * 8,
-                packed.vertex_data.slice(position_bytes));
+        {
+            ScoundrillTraceScope trace("mesh_submit_region", position_bytes + frame_bytes, first);
+            if (first == 0 && count == mesh->positions.size()) {
+                RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0, 0, packed.vertex_data);
+            } else {
+                RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0,
+                    first * sizeof(scoundrill_position), packed.vertex_data.slice(0, position_bytes));
+                RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0,
+                    mesh->positions.size() * sizeof(scoundrill_position) + first * 8,
+                    packed.vertex_data.slice(position_bytes));
+            }
         }
-        std::memcpy(mesh->positions.ptr() + first, positions, position_bytes);
-        RSG::mesh_storage->mesh_set_custom_aabb(mesh->id, bounds(mesh->positions));
+        {
+            ScoundrillTraceScope trace("mesh_cache_positions", position_bytes, 0);
+            std::memcpy(mesh->positions.ptr() + first, positions, position_bytes);
+        }
+        AABB updated_bounds;
+        {
+            ScoundrillTraceScope trace("mesh_bounds", mesh->positions.size(), 0);
+            updated_bounds = bounds(mesh->positions);
+        }
+        {
+            ScoundrillTraceScope trace("mesh_bounds_notify", mesh->users, 0);
+            RSG::mesh_storage->mesh_set_custom_aabb(mesh->id, updated_bounds);
+        }
         return SCOUNDRILL_RD_OK;
     }
 
@@ -1255,7 +1317,10 @@ EditingScene *editing_scene = nullptr;
 template <typename Action>
 Result edit(scoundrill_rd *device, const Action &action, bool allow_borrowed = false) {
     Result status;
-    const auto lock = lock_device(device, status);
+    const auto lock = [&] {
+        ScoundrillTraceScope trace("renderer_owner_lock");
+        return lock_device(device, status);
+    }();
     if (status != SCOUNDRILL_RD_OK) {
         return status;
     }
@@ -1318,6 +1383,7 @@ Result scoundrill_rd_scene_camera_ortho(scoundrill_rd *device, float size, float
 }
 
 Result scoundrill_rd_scene_render(scoundrill_rd *device, double delta_seconds, scoundrill_frame_stats *stats) {
+    ScoundrillTraceScope trace("scene_render_cpu");
     return edit(device, [&](EditingScene &scene) { return scene.render(delta_seconds, stats); });
 }
 
@@ -1359,6 +1425,7 @@ Result scoundrill_rd_mesh_update_positions(scoundrill_rd *device, Handle mesh, u
 Result scoundrill_rd_mesh_update_shaded(scoundrill_rd *device, Handle mesh, uint32_t first,
         const scoundrill_position *positions, const scoundrill_position *normals,
         const scoundrill_tangent *tangents, uint32_t count) {
+    ScoundrillTraceScope trace("mesh_update_shaded", first, count);
     return edit(device, [&](EditingScene &scene) { return scene.update_shaded_mesh(mesh, first, positions, normals, tangents, count); });
 }
 
@@ -1485,6 +1552,7 @@ Result scoundrill_rd_storage_texture_create(scoundrill_rd *device, uint32_t w, u
     return edit(device, [&](EditingScene &scene) { return scene.storage_texture(w, h, format, data, stride, length, out); });
 }
 Result scoundrill_rd_texture_read(scoundrill_rd *device, Handle texture, uint8_t *data, size_t capacity) {
+    ScoundrillTraceScope trace("texture_read_cpu", capacity);
     return edit(device, [&](EditingScene &scene) { return scene.texture_read(texture, data, capacity); });
 }
 Result scoundrill_rd_storage_buffer_create(scoundrill_rd *device, const uint8_t *data, uint32_t length, Handle *out) {
@@ -1499,6 +1567,7 @@ Result scoundrill_rd_compute_create(scoundrill_rd *device, const char *source, s
 }
 Result scoundrill_rd_compute_dispatch(scoundrill_rd *device, Handle program, const void *push,
         uint32_t push_size, uint32_t x, uint32_t y, uint32_t z) {
+    ScoundrillTraceScope trace("compute_dispatch");
     return edit(device, [&](EditingScene &scene) { return scene.dispatch(program, push, push_size, x, y, z); });
 }
 
@@ -1516,6 +1585,7 @@ Result scoundrill_rd_scene_enable_linear_output(scoundrill_rd *device) {
     return edit(device, [](EditingScene &scene) { return scene.enable_linear(); });
 }
 Result scoundrill_rd_scene_copy_linear_output(scoundrill_rd *device, Handle destination) {
+    ScoundrillTraceScope trace("linear_frame_copy");
     return edit(device, [&](EditingScene &scene) { return scene.copy_linear(destination); });
 }
 Result scoundrill_rd_light_set_area_size(scoundrill_rd *device, Handle light, float width, float height) {

@@ -25,6 +25,14 @@ typedef enum scoundrill_rd_result {
     SCOUNDRILL_RD_SHUT_DOWN = 5,
 } scoundrill_rd_result;
 
+/* Optional synchronous diagnostics for the calling thread. Times use Linux
+ * CLOCK_MONOTONIC in nanoseconds. Names and arguments are diagnostic and may
+ * change. The sink must not reenter the renderer. Pass NULL to unregister
+ * before destroying its context. No other thread inherits this sink. */
+typedef void (*scoundrill_rd_trace_sink)(void *context, const char *stage,
+    uint64_t start_ns, uint64_t duration_ns, uint64_t a, uint64_t b);
+SCOUNDRILL_RD_API void scoundrill_rd_set_trace_sink(scoundrill_rd_trace_sink sink, void *context);
+
 typedef struct scoundrill_rd_adapter {
     uint32_t hardware;
     char name[256];
