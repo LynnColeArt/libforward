@@ -1,0 +1,135 @@
+diff --git a/drivers/vulkan/rendering_device_driver_vulkan.cpp b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+index 4b1bd9f..1494667 100644
+--- a/drivers/vulkan/rendering_device_driver_vulkan.cpp
++++ b/drivers/vulkan/rendering_device_driver_vulkan.cpp
+@@ -29,6 +29,7 @@
+ /**************************************************************************/
+ 
+ #include "rendering_device_driver_vulkan.h"
++#include "servers/rendering/scoundrill_trace.h"
+ 
+ #include "core/config/engine.h"
+ #include "core/config/project_settings.h"
+@@ -3051,6 +3052,7 @@ Error RenderingDeviceDriverVulkan::fence_wait(FenceID p_fence) {
+ 	Fence *fence = (Fence *)(p_fence.id);
+ 	VkResult fence_status = vkGetFenceStatus(vk_device, fence->vk_fence);
+ 	if (fence_status == VK_NOT_READY) {
++		ScoundrillTraceScope trace("vk_wait_for_fence");
+ 		VkResult err = vkWaitForFences(vk_device, 1, &fence->vk_fence, VK_TRUE, UINT64_MAX);
+ 		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't wait for Vulkan fence (VkResult error %d).", err));
+ 	}
+diff --git a/servers/rendering/rendering_device.cpp b/servers/rendering/rendering_device.cpp
+index 7574038..6e49008 100644
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -29,6 +29,7 @@
+ /**************************************************************************/
+ 
+ #include "rendering_device.h"
++#include "servers/rendering/scoundrill_trace.h"
+ #include "rendering_device.compat.inc"
+ 
+ #include "core/config/engine.h"
+@@ -886,6 +887,7 @@ Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data
+ }
+ 
+ Error RenderingDevice::_insert_staging_block(StagingBuffers &p_staging_buffers) {
++	ScoundrillTraceScope trace("rd_staging_allocate", p_staging_buffers.block_size, p_staging_buffers.blocks.size());
+ 	StagingBufferBlock block;
+ 
+ 	block.driver_id = driver->buffer_create(p_staging_buffers.block_size, p_staging_buffers.usage_bits, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+@@ -1085,6 +1087,7 @@ Error RenderingDevice::buffer_copy(RID p_src_buffer, RID p_dst_buffer, uint32_t
+ }
+ 
+ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_t p_offset, uint32_t p_size, const void *p_data) {
++	ScoundrillTraceScope trace("rd_buffer_update", p_size, p_offset);
+ 	copy_bytes_count += p_size;
+ 
+ 	if (p_buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
+@@ -1127,10 +1130,16 @@ Error RenderingDevice::_buffer_update(Buffer *p_buffer, RID p_buffer_id, uint32_
+ 			command_buffer_copies_vector.clear();
+ 		}
+ 
+-		_staging_buffer_execute_required_action(upload_staging_buffers, required_action);
++		{
++			ScoundrillTraceScope wait_trace("rd_upload_staging_action", required_action, upload_staging_buffers.blocks.size());
++			_staging_buffer_execute_required_action(upload_staging_buffers, required_action);
++		}
+ 
+ 		// Copy to staging buffer.
+-		memcpy(upload_staging_buffers.blocks[upload_staging_buffers.current].data_ptr + block_write_offset, src_data + submit_from, block_write_amount);
++		{
++			ScoundrillTraceScope copy_trace("rd_staging_copy", block_write_amount, block_write_offset);
++			memcpy(upload_staging_buffers.blocks[upload_staging_buffers.current].data_ptr + block_write_offset, src_data + submit_from, block_write_amount);
++		}
+ 
+ 		// Insert a command to copy this.
+ 		RDD::BufferCopyRegion region;
+@@ -7882,6 +7891,7 @@ void RenderingDevice::swap_buffers(bool p_present) {
+ }
+ 
+ void RenderingDevice::submit() {
++	ScoundrillTraceScope trace("rd_submit");
+ 	ERR_RENDER_THREAD_GUARD();
+ 	ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.");
+ 	ERR_FAIL_COND_MSG(local_device_processing, "device already submitted, call sync to wait until done.");
+@@ -7892,6 +7902,7 @@ void RenderingDevice::submit() {
+ }
+ 
+ void RenderingDevice::sync() {
++	ScoundrillTraceScope trace("rd_sync");
+ 	ERR_RENDER_THREAD_GUARD();
+ 	ERR_FAIL_COND_MSG(is_main_instance, "Only local devices can submit and sync.");
+ 	ERR_FAIL_COND_MSG(!local_device_processing, "sync can only be called after a submit");
+@@ -8300,12 +8311,14 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
+ }
+ 
+ void RenderingDevice::_stall_for_previous_frames() {
++	ScoundrillTraceScope trace("rd_stall_previous");
+ 	for (uint32_t i = 0; i < frames.size(); i++) {
+ 		_stall_for_frame(i);
+ 	}
+ }
+ 
+ void RenderingDevice::_flush_and_stall_for_all_frames(bool p_begin_frame) {
++	ScoundrillTraceScope trace("rd_flush_all");
+ 	_stall_for_previous_frames();
+ 	_end_frame();
+ 	_execute_frame(false);
+diff --git a/servers/rendering/scoundrill_trace.h b/servers/rendering/scoundrill_trace.h
+new file mode 100644
+index 0000000..12aa847
+--- /dev/null
++++ b/servers/rendering/scoundrill_trace.h
+@@ -0,0 +1,31 @@
++// Optional host diagnostic spans for the standalone Forward+ build.
++#pragma once
++
++#include <cstdint>
++
++#if defined(SCOUNDRILL_OFFSCREEN_ONLY)
++extern "C" uint64_t scoundrill_trace_begin() __attribute__((weak));
++extern "C" void scoundrill_trace_end(const char *, uint64_t, uint64_t, uint64_t) __attribute__((weak));
++
++class ScoundrillTraceScope {
++    const char *name;
++    uint64_t start;
++    uint64_t a;
++    uint64_t b;
++
++public:
++    explicit ScoundrillTraceScope(const char *p_name, uint64_t p_a = 0, uint64_t p_b = 0) :
++            name(p_name), start(scoundrill_trace_begin ? scoundrill_trace_begin() : 0), a(p_a), b(p_b) {}
++    ScoundrillTraceScope(const ScoundrillTraceScope &) = delete;
++    ~ScoundrillTraceScope() {
++        if (start && scoundrill_trace_end) {
++            scoundrill_trace_end(name, start, a, b);
++        }
++    }
++};
++#else
++class ScoundrillTraceScope {
++public:
++    explicit ScoundrillTraceScope(const char *, uint64_t = 0, uint64_t = 0) {}
++};
++#endif

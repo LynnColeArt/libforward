@@ -1,6 +1,7 @@
 {
     global:
         scoundrill_rd_create;
+        scoundrill_rd_set_trace_sink;
         scoundrill_rd_create_for_xcb;
         scoundrill_rd_destroy;
         scoundrill_rd_shutdown;
