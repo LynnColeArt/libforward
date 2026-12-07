@@ -265,6 +265,12 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create_deformable(scou
     uint32_t index_count, const scoundrill_mesh_deformation *deformation, scoundrill_resource *out);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_positions(scoundrill_rd *device,
     scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions, uint32_t count);
+/* Update a contiguous range of a CPU-shaded mesh. All arrays have count entries.
+ * Preserves topology, UVs, material and instance handles, and updates local bounds.
+ * Meshes with GPU skinning or morph targets use their deformation API instead. */
+SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_shaded(scoundrill_rd *device,
+    scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions,
+    const scoundrill_position *normals, const scoundrill_tangent *tangents, uint32_t count);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_instance_create(scoundrill_rd *device,
     scoundrill_resource mesh, scoundrill_resource material, scoundrill_position position,
     scoundrill_resource *out);

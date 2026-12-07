@@ -20,6 +20,7 @@
         scoundrill_rd_material_create_unlit;
         scoundrill_rd_mesh_create;
         scoundrill_rd_mesh_update_positions;
+        scoundrill_rd_mesh_update_shaded;
         scoundrill_rd_instance_create;
         scoundrill_rd_instance_set_position;
         scoundrill_rd_resource_destroy;

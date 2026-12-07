@@ -57,6 +57,7 @@ struct Mesh {
     LocalVector<scoundrill_position> positions;
     uint32_t users = 0;
     uint32_t joint_count = 0, morph_count = 0;
+    bool shaded = false;
 };
 
 struct Instance {
@@ -659,6 +660,7 @@ public:
         }
 
         Mesh mesh;
+        mesh.shaded = shaded;
         mesh.positions.resize(count);
         PackedVector3Array positions;
         PackedVector2Array uv;
@@ -743,6 +745,69 @@ public:
         std::memcpy(bytes.ptrw(), positions, bytes.size());
         RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0, first * sizeof(*positions), bytes);
         std::memcpy(mesh->positions.ptr() + first, positions, bytes.size());
+        RSG::mesh_storage->mesh_set_custom_aabb(mesh->id, bounds(mesh->positions));
+        return SCOUNDRILL_RD_OK;
+    }
+
+    Result update_shaded_mesh(Handle id, uint32_t first, const scoundrill_position *positions,
+            const scoundrill_position *normals, const scoundrill_tangent *tangents, uint32_t count) {
+        Mesh *mesh = meshes.getptr(id);
+        if (!mesh || !mesh->shaded || mesh->joint_count || mesh->morph_count ||
+                !positions || !normals || !tangents || !count || first >= mesh->positions.size() ||
+                count > mesh->positions.size() - first) {
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!finite_position(positions[i]) || !valid_vertex_frame(normals[i], tangents[i])) {
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
+            }
+        }
+
+        PackedVector3Array position_data;
+        PackedVector3Array normal_data;
+        PackedFloat32Array tangent_data;
+        position_data.resize(count);
+        normal_data.resize(count);
+        tangent_data.resize(size_t(count) * 4);
+        auto *position_out = position_data.ptrw();
+        auto *normal_out = normal_data.ptrw();
+        auto *tangent_out = tangent_data.ptrw();
+        for (uint32_t i = 0; i < count; ++i) {
+            position_out[i] = vector(positions[i]);
+            normal_out[i] = vector(normals[i]);
+            const auto &tangent = tangents[i];
+            tangent_out[i * 4] = tangent.direction.x;
+            tangent_out[i * 4 + 1] = tangent.direction.y;
+            tangent_out[i * 4 + 2] = tangent.direction.z;
+            tangent_out[i * 4 + 3] = tangent.handedness;
+        }
+        Array arrays;
+        arrays.resize(RSE::ARRAY_MAX);
+        arrays[RSE::ARRAY_VERTEX] = position_data;
+        arrays[RSE::ARRAY_NORMAL] = normal_data;
+        arrays[RSE::ARRAY_TANGENT] = tangent_data;
+        RenderingServerTypes::SurfaceData packed;
+        if (RS::pack_surface_from_arrays(&packed, RSE::PRIMITIVE_POINTS, arrays,
+                Array(), Dictionary(), RSE::ARRAY_FLAG_USE_DYNAMIC_UPDATE) != OK) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        const uint32_t position_bytes = count * sizeof(scoundrill_position);
+        const uint32_t frame_bytes = count * 8;
+        if (packed.vertex_data.size() != position_bytes + frame_bytes) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
+        // The stock uncompressed packer puts the float3 position stream first,
+        // followed by pairs of packed octahedral normals and tangents.
+        if (first == 0 && count == mesh->positions.size()) {
+            RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0, 0, packed.vertex_data);
+        } else {
+            RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0,
+                first * sizeof(scoundrill_position), packed.vertex_data.slice(0, position_bytes));
+            RSG::mesh_storage->mesh_surface_update_vertex_region(mesh->id, 0,
+                mesh->positions.size() * sizeof(scoundrill_position) + first * 8,
+                packed.vertex_data.slice(position_bytes));
+        }
+        std::memcpy(mesh->positions.ptr() + first, positions, position_bytes);
         RSG::mesh_storage->mesh_set_custom_aabb(mesh->id, bounds(mesh->positions));
         return SCOUNDRILL_RD_OK;
     }
@@ -1289,6 +1354,12 @@ Result scoundrill_rd_mesh_create(scoundrill_rd *device, const scoundrill_vertex 
 Result scoundrill_rd_mesh_update_positions(scoundrill_rd *device, Handle mesh, uint32_t first,
         const scoundrill_position *positions, uint32_t count) {
     return edit(device, [&](EditingScene &scene) { return scene.update_mesh(mesh, first, positions, count); });
+}
+
+Result scoundrill_rd_mesh_update_shaded(scoundrill_rd *device, Handle mesh, uint32_t first,
+        const scoundrill_position *positions, const scoundrill_position *normals,
+        const scoundrill_tangent *tangents, uint32_t count) {
+    return edit(device, [&](EditingScene &scene) { return scene.update_shaded_mesh(mesh, first, positions, normals, tangents, count); });
 }
 
 Result scoundrill_rd_instance_create(scoundrill_rd *device, Handle mesh, Handle material,

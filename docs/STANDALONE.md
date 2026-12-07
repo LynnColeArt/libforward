@@ -97,7 +97,14 @@ The editable surface supports indexed clockwise triangles, float32
 positions and UVs, and optional per-vertex normals and tangents with
 handedness. It uses the same packing code as stock Godot. Position updates
 write a contiguous vertex range, preserve the other attributes, and
-recompute the mesh bounds for all its instances. The instance API accepts a
+recompute the mesh bounds for all its instances. Use
+`scoundrill_rd_mesh_update_shaded` to update positions, normals and tangents
+together on a CPU-shaded mesh while keeping its UVs, indices and resource
+handles. Inputs are validated as one update. GPU-morphed and skinned meshes
+continue to use their existing deformation API. The smoke test compares
+partial and full updates against a rebuilt, normally shaded reference and
+checks that invalid updates leave the result unchanged.
+The instance API accepts a
 column-basis transform and can override local culling bounds.
 
 Materials can use the built-in unlit shader or trusted host-authored Godot
