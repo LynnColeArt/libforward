@@ -1,0 +1,360 @@
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+index b5c69b4..520fda3 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+@@ -30,9 +30,9 @@
+ 
+ #include "mesh_storage.h"
+ 
+-#include "servers/rendering/renderer_viewport.h"
+ #include "servers/rendering/rendering_server.h"
+ #include "servers/rendering/rendering_server_types.h"
++#include "servers/rendering/storage/compositor_storage.h"
+ 
+ using namespace RendererRD;
+ 
+@@ -1162,7 +1162,7 @@ void MeshStorage::update_mesh_instances() {
+ 
+ 	//process skeletons and blend shapes
+ 	uint64_t frame = RSG::rasterizer->get_frame_number();
+-	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
++	bool uses_motion_vectors = RendererCompositorStorage::get_singleton()->uses_motion_vectors();
+ 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+ 
+ 	while (dirty_mesh_instance_arrays.first()) {
+@@ -1885,7 +1885,7 @@ void MeshStorage::_multimesh_instance_set_transform(RID p_multimesh, int p_index
+ 
+ 	_multimesh_make_local(multimesh);
+ 
+-	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
++	bool uses_motion_vectors = RendererCompositorStorage::get_singleton()->uses_motion_vectors();
+ 	if (uses_motion_vectors) {
+ 		_multimesh_enable_motion_vectors(multimesh);
+ 	}
+@@ -2109,7 +2109,7 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
+ 	ERR_FAIL_COND(p_buffer.size() != (multimesh->instances * (int)multimesh->stride_cache));
+ 
+ 	bool used_motion_vectors = multimesh->motion_vectors_enabled;
+-	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
++	bool uses_motion_vectors = RendererCompositorStorage::get_singleton()->uses_motion_vectors();
+ 	if (uses_motion_vectors) {
+ 		_multimesh_enable_motion_vectors(multimesh);
+ 	}
+diff --git a/servers/rendering/renderer_rd/storage_rd/particles_storage.cpp b/servers/rendering/renderer_rd/storage_rd/particles_storage.cpp
+index 3d2f26d..1ffaa9b 100644
+--- a/servers/rendering/renderer_rd/storage_rd/particles_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/particles_storage.cpp
+@@ -33,8 +33,8 @@
+ #include "servers/rendering/renderer_rd/effects/sort_effects.h"
+ #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+ #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+-#include "servers/rendering/renderer_viewport.h"
+ #include "servers/rendering/rendering_server_globals.h"
++#include "servers/rendering/storage/compositor_storage.h"
+ 
+ using namespace RendererRD;
+ 
+@@ -1362,7 +1362,7 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles) {
+ 		}
+ 	}
+ 
+-	bool uses_motion_vectors = RSG::viewport->get_num_viewports_with_motion_vectors() > 0 || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
++	bool uses_motion_vectors = RendererCompositorStorage::get_singleton()->uses_motion_vectors();
+ 	bool index_draw_order = particles->draw_order == RSE::ParticlesDrawOrder::PARTICLES_DRAW_ORDER_INDEX;
+ 	bool enable_motion_vectors = uses_motion_vectors && index_draw_order && !particles->instance_motion_vectors_enabled;
+ 	bool only_instances_changed = false;
+@@ -1446,7 +1446,7 @@ void ParticlesStorage::update_particles() {
+ 
+ 	RENDER_TIMESTAMP("Update GPUParticles");
+ 	uint32_t frame = RSG::rasterizer->get_frame_number();
+-	bool uses_motion_vectors = RSG::viewport->get_num_viewports_with_motion_vectors() > 0 || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
++	bool uses_motion_vectors = RendererCompositorStorage::get_singleton()->uses_motion_vectors();
+ 	while (particle_update_list.first()) {
+ 		//use transform feedback to process particles
+ 
+diff --git a/servers/rendering/renderer_scene_cull.cpp b/servers/rendering/renderer_scene_cull.cpp
+index 26a7879..0bdb74f 100644
+--- a/servers/rendering/renderer_scene_cull.cpp
++++ b/servers/rendering/renderer_scene_cull.cpp
+@@ -2667,7 +2667,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
+ 	return animated_material_found;
+ }
+ 
+-void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info) {
++void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderViewHistory &r_view_history, bool p_draw_occluders, RenderingServerTypes::RenderInfo *r_render_info) {
+ #ifndef _3D_DISABLED
+ 
+ 	Camera *camera = camera_owner.get_or_null(p_camera);
+@@ -2780,7 +2780,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
+ 	// For now just cull on the first camera
+ 	RendererSceneOcclusionCull::get_singleton()->buffer_update(p_viewport, camera_data.main_transform, camera_data.main_projection, camera_data.is_orthogonal);
+ 
+-	_render_scene(&camera_data, p_render_buffers, environment, camera->attributes, compositor, camera->visible_layers, p_scenario, p_viewport, p_shadow_atlas, RID(), -1, p_screen_mesh_lod_threshold, p_window_output_max_value, true, r_render_info);
++	_render_scene(&camera_data, p_render_buffers, environment, camera->attributes, compositor, camera->visible_layers, p_scenario, p_viewport, p_shadow_atlas, RID(), -1, p_screen_mesh_lod_threshold, p_window_output_max_value, true, r_render_info, &r_view_history, p_draw_occluders);
+ #endif
+ }
+ 
+@@ -3294,7 +3294,7 @@ void RendererSceneCull::_scene_particles_set_view_axis(RID p_particles, const Ve
+ 	RSG::particles_storage->particles_set_view_axis(p_particles, p_axis, p_up_axis);
+ }
+ 
+-void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_camera_data, const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, RID p_force_camera_attributes, RID p_compositor, uint32_t p_visible_layers, RID p_scenario, RID p_viewport, RID p_shadow_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, float p_window_output_max_value, bool p_using_shadows, RenderingServerTypes::RenderInfo *r_render_info) {
++void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_camera_data, const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, RID p_force_camera_attributes, RID p_compositor, uint32_t p_visible_layers, RID p_scenario, RID p_viewport, RID p_shadow_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, float p_window_output_max_value, bool p_using_shadows, RenderingServerTypes::RenderInfo *r_render_info, RenderViewHistory *r_view_history, bool p_draw_occluders) {
+ 	Instance *render_reflection_probe = instance_owner.get_or_null(p_reflection_probe); //if null, not rendering to it
+ 
+ 	// Prepare the light - camera volume culling system.
+@@ -3696,17 +3696,20 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
+ 	/* PROCESS GEOMETRY AND DRAW SCENE */
+ 
+ 	RID occluders_tex;
+-	const RendererSceneRender::CameraData *prev_camera_data = p_camera_data;
+-	if (p_viewport.is_valid()) {
+-		occluders_tex = RSG::viewport->viewport_get_occluder_debug_texture(p_viewport);
+-		prev_camera_data = RSG::viewport->viewport_get_prev_camera_data(p_viewport);
++	if (p_draw_occluders && p_viewport.is_valid()) {
++		occluders_tex = RendererSceneOcclusionCull::get_singleton()->buffer_get_debug_texture(p_viewport);
+ 	}
++	const RendererSceneRender::CameraData *prev_camera_data = r_view_history ? &r_view_history->previous_camera : p_camera_data;
+ 
+ 	RENDER_TIMESTAMP("Render 3D Scene");
+ 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info);
+ 
+-	if (p_viewport.is_valid()) {
+-		RSG::viewport->viewport_set_prev_camera_data(p_viewport, p_camera_data);
++	if (r_view_history) {
++		uint64_t frame = RSG::rasterizer->get_frame_number();
++		if (r_view_history->updated_frame != frame) {
++			r_view_history->previous_camera = *p_camera_data;
++			r_view_history->updated_frame = frame;
++		}
+ 	}
+ 
+ 	for (uint32_t i = 0; i < max_shadows_used; i++) {
+diff --git a/servers/rendering/renderer_scene_cull.h b/servers/rendering/renderer_scene_cull.h
+index 6d92798..a4ab47c 100644
+--- a/servers/rendering/renderer_scene_cull.h
++++ b/servers/rendering/renderer_scene_cull.h
+@@ -1157,10 +1157,10 @@ public:
+ 
+ 	bool _render_reflection_probe_step(Instance *p_instance, int p_step);
+ 
+-	void _render_scene(const RendererSceneRender::CameraData *p_camera_data, const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, RID p_force_camera_attributes, RID p_compositor, uint32_t p_visible_layers, RID p_scenario, RID p_viewport, RID p_shadow_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, float p_window_output_max_value, bool p_using_shadows = true, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
++	void _render_scene(const RendererSceneRender::CameraData *p_camera_data, const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, RID p_force_camera_attributes, RID p_compositor, uint32_t p_visible_layers, RID p_scenario, RID p_viewport, RID p_shadow_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, float p_window_output_max_value, bool p_using_shadows = true, RenderingServerTypes::RenderInfo *r_render_info = nullptr, RenderViewHistory *r_view_history = nullptr, bool p_draw_occluders = false);
+ 	void render_empty_scene(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_scenario, RID p_shadow_atlas, float p_window_output_max_value);
+ 
+-	void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
++	void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderViewHistory &r_view_history, bool p_draw_occluders, RenderingServerTypes::RenderInfo *r_render_info = nullptr) override;
+ 	void update_dirty_instances() const;
+ 
+ 	void render_particle_colliders();
+diff --git a/servers/rendering/renderer_scene_render.h b/servers/rendering/renderer_scene_render.h
+index 4270249..c9513f9 100644
+--- a/servers/rendering/renderer_scene_render.h
++++ b/servers/rendering/renderer_scene_render.h
+@@ -356,3 +356,8 @@ public:
+ 	virtual void update() = 0;
+ 	virtual ~RendererSceneRender() {}
+ };
++
++struct RenderViewHistory {
++	RendererSceneRender::CameraData previous_camera;
++	uint64_t updated_frame = 0;
++};
+diff --git a/servers/rendering/renderer_viewport.cpp b/servers/rendering/renderer_viewport.cpp
+index 8098fea..7264da7 100644
+--- a/servers/rendering/renderer_viewport.cpp
++++ b/servers/rendering/renderer_viewport.cpp
+@@ -43,6 +43,7 @@
+ #include "servers/rendering/rendering_device.h"
+ #include "servers/rendering/rendering_method.h"
+ #include "servers/rendering/rendering_server_globals.h"
++#include "servers/rendering/storage/compositor_storage.h"
+ #include "servers/rendering/storage/texture_storage.h"
+ 
+ #ifndef XR_DISABLED
+@@ -329,7 +330,8 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
+ 	}
+ 
+ 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
+-	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, &p_viewport->render_info);
++	const bool draw_occluders = p_viewport->use_occlusion_culling && p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_OCCLUDERS;
++	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, xr_interface, p_viewport->window_output_max_value, p_viewport->view_history, draw_occluders, &p_viewport->render_info);
+ 
+ 	RENDER_TIMESTAMP("< Render 3D Scene");
+ #endif // _3D_DISABLED
+@@ -1051,7 +1053,7 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
+ 
+ 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+ 	if (motion_vectors_before != motion_vectors_after) {
+-		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
++		RendererCompositorStorage::get_singleton()->adjust_motion_vector_view_count(motion_vectors_after ? 1 : -1);
+ 	}
+ 
+ 	_configure_3d_render_buffers(viewport);
+@@ -1231,32 +1233,6 @@ RID RendererViewport::viewport_get_texture(RID p_viewport) const {
+ 	return RSG::texture_storage->render_target_get_texture(viewport->render_target);
+ }
+ 
+-RID RendererViewport::viewport_get_occluder_debug_texture(RID p_viewport) const {
+-	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+-	ERR_FAIL_NULL_V(viewport, RID());
+-
+-	if (viewport->use_occlusion_culling && viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_OCCLUDERS) {
+-		return RendererSceneOcclusionCull::get_singleton()->buffer_get_debug_texture(p_viewport);
+-	}
+-	return RID();
+-}
+-
+-void RendererViewport::viewport_set_prev_camera_data(RID p_viewport, const RendererSceneRender::CameraData *p_camera_data) {
+-	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+-	ERR_FAIL_NULL(viewport);
+-	uint64_t frame = RSG::rasterizer->get_frame_number();
+-	if (viewport->prev_camera_data_frame != frame) {
+-		viewport->prev_camera_data = *p_camera_data;
+-		viewport->prev_camera_data_frame = frame;
+-	}
+-}
+-
+-const RendererSceneRender::CameraData *RendererViewport::viewport_get_prev_camera_data(RID p_viewport) {
+-	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+-	ERR_FAIL_NULL_V(viewport, nullptr);
+-	return &viewport->prev_camera_data;
+-}
+-
+ void RendererViewport::viewport_set_disable_2d(RID p_viewport, bool p_disable) {
+ 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+ 	ERR_FAIL_NULL(viewport);
+@@ -1460,7 +1436,7 @@ void RendererViewport::viewport_set_use_taa(RID p_viewport, bool p_use_taa) {
+ 
+ 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+ 	if (motion_vectors_before != motion_vectors_after) {
+-		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
++		RendererCompositorStorage::get_singleton()->adjust_motion_vector_view_count(motion_vectors_after ? 1 : -1);
+ 	}
+ 
+ 	_configure_3d_render_buffers(viewport);
+@@ -1495,7 +1471,7 @@ void RendererViewport::_viewport_set_force_motion_vectors(RendererViewport::View
+ 
+ 	bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
+ 	if (motion_vectors_before != motion_vectors_after) {
+-		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
++		RendererCompositorStorage::get_singleton()->adjust_motion_vector_view_count(motion_vectors_after ? 1 : -1);
+ 	}
+ 
+ 	_configure_3d_render_buffers(p_viewport);
+@@ -1564,7 +1540,7 @@ void RendererViewport::viewport_set_debug_draw(RID p_viewport, RSE::ViewportDebu
+ 
+ 	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+ 	if (motion_vectors_before != motion_vectors_after) {
+-		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
++		RendererCompositorStorage::get_singleton()->adjust_motion_vector_view_count(motion_vectors_after ? 1 : -1);
+ 	}
+ }
+ 
+@@ -1683,7 +1659,7 @@ bool RendererViewport::free(RID p_rid) {
+ 		}
+ 
+ 		if (_viewport_requires_motion_vectors(viewport)) {
+-			num_viewports_with_motion_vectors--;
++			RendererCompositorStorage::get_singleton()->adjust_motion_vector_view_count(-1);
+ 		}
+ 
+ 		viewport_owner.free(p_rid);
+@@ -1737,10 +1713,6 @@ int RendererViewport::get_total_draw_calls_used() const {
+ 	return total_draw_calls_used;
+ }
+ 
+-int RendererViewport::get_num_viewports_with_motion_vectors() const {
+-	return num_viewports_with_motion_vectors;
+-}
+-
+ RendererViewport::RendererViewport() {
+ 	occlusion_rays_per_thread = GLOBAL_GET("rendering/occlusion_culling/occlusion_rays_per_thread");
+ }
+diff --git a/servers/rendering/renderer_viewport.h b/servers/rendering/renderer_viewport.h
+index 2c70de5..8c2a207 100644
+--- a/servers/rendering/renderer_viewport.h
++++ b/servers/rendering/renderer_viewport.h
+@@ -74,8 +74,7 @@ public:
+ 		bool use_debanding = false;
+ 		bool force_motion_vectors = false;
+ 
+-		RendererSceneRender::CameraData prev_camera_data;
+-		uint64_t prev_camera_data_frame = 0;
++		RenderViewHistory view_history;
+ 
+ 		bool use_occlusion_culling = false;
+ 		bool occlusion_buffer_dirty = false;
+@@ -200,7 +199,6 @@ public:
+ 	int total_vertices_drawn = 0;
+ 	int total_draw_calls_used = 0;
+ 
+-	int num_viewports_with_motion_vectors = 0;
+ 
+ private:
+ 	Vector<Viewport *> _sort_active_viewports();
+@@ -246,11 +244,6 @@ public:
+ 
+ 	RID viewport_get_render_target(RID p_viewport) const;
+ 	RID viewport_get_texture(RID p_viewport) const;
+-	RID viewport_get_occluder_debug_texture(RID p_viewport) const;
+-
+-	void viewport_set_prev_camera_data(RID p_viewport, const RendererSceneRender::CameraData *p_camera_data);
+-	const RendererSceneRender::CameraData *viewport_get_prev_camera_data(RID p_viewport);
+-
+ 	void viewport_set_disable_2d(RID p_viewport, bool p_disable);
+ 	void viewport_set_environment_mode(RID p_viewport, RSE::ViewportEnvironmentMode p_mode);
+ 	void viewport_set_disable_3d(RID p_viewport, bool p_disable);
+@@ -316,7 +309,6 @@ public:
+ 	int get_total_objects_drawn() const;
+ 	int get_total_primitives_drawn() const;
+ 	int get_total_draw_calls_used() const;
+-	int get_num_viewports_with_motion_vectors() const;
+ 
+ 	// Workaround for setting this on thread.
+ 	void call_set_vsync_mode(DisplayServerEnums::VSyncMode p_mode, DisplayServerEnums::WindowID p_window);
+diff --git a/servers/rendering/rendering_method.h b/servers/rendering/rendering_method.h
+index c06adc8..79e7f1c 100644
+--- a/servers/rendering/rendering_method.h
++++ b/servers/rendering/rendering_method.h
+@@ -44,6 +44,7 @@ class XRInterface;
+ 
+ class Image;
+ class RenderSceneBuffers;
++struct RenderViewHistory;
+ 
+ class RenderingMethod {
+ public:
+@@ -350,7 +351,7 @@ public:
+ 
+ 	virtual void render_empty_scene(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_scenario, RID p_shadow_atlas, float p_window_output_max_value) = 0;
+ 
+-	virtual void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info = nullptr) = 0;
++	virtual void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderViewHistory &r_view_history, bool p_draw_occluders, RenderingServerTypes::RenderInfo *r_render_info = nullptr) = 0;
+ 
+ 	virtual void update() = 0;
+ 	virtual void render_probes() = 0;
+diff --git a/servers/rendering/storage/compositor_storage.h b/servers/rendering/storage/compositor_storage.h
+index 539fde8..ae14306 100644
+--- a/servers/rendering/storage/compositor_storage.h
++++ b/servers/rendering/storage/compositor_storage.h
+@@ -37,6 +37,7 @@ class RendererCompositorStorage {
+ private:
+ 	static RendererCompositorStorage *singleton;
+ 	int num_compositor_effects_with_motion_vectors = 0;
++	int num_views_with_motion_vectors = 0;
+ 
+ 	// Compositor effect
+ 	struct CompositorEffect {
+@@ -59,7 +60,10 @@ private:
+ 
+ public:
+ 	static RendererCompositorStorage *get_singleton() { return singleton; }
+-	int get_num_compositor_effects_with_motion_vectors() const { return num_compositor_effects_with_motion_vectors; }
++	bool uses_motion_vectors() const {
++		return num_views_with_motion_vectors > 0 || num_compositor_effects_with_motion_vectors > 0;
++	}
++	void adjust_motion_vector_view_count(int p_delta) { num_views_with_motion_vectors += p_delta; }
+ 
+ 	RendererCompositorStorage();
+ 	virtual ~RendererCompositorStorage();

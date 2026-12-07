@@ -1,0 +1,32 @@
+diff --git a/servers/rendering/renderer_scene_cull.h b/servers/rendering/renderer_scene_cull.h
+--- a/servers/rendering/renderer_scene_cull.h
++++ b/servers/rendering/renderer_scene_cull.h
+@@ -1039,6 +1039,10 @@
+ 
+ 	virtual void instance_set_custom_aabb(RID p_instance, AABB p_aabb);
+ 
++	RID instance_get_deformed_mesh(RID p_instance) const {
++		const Instance *instance = instance_owner.get_or_null(p_instance);
++		return instance ? instance->mesh_instance : RID();
++	}
+ 	virtual void instance_attach_skeleton(RID p_instance, RID p_skeleton);
+ 
+ 	virtual void instance_set_extra_visibility_margin(RID p_instance, real_t p_margin);
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+@@ -642,6 +642,14 @@
+ 
+ 	bool owns_mesh_instance(RID p_rid) const { return mesh_instance_owner.owns(p_rid); }
+ 
++	RID mesh_instance_get_deformed_vertex_buffer(RID p_instance, uint32_t p_surface) const {
++		const MeshInstance *instance = mesh_instance_owner.get_or_null(p_instance);
++		if (!instance || p_surface >= instance->surfaces.size()) {
++			return RID();
++		}
++		const MeshInstance::Surface &surface = instance->surfaces[p_surface];
++		return surface.vertex_buffer[surface.current_buffer];
++	}
+ 	virtual RID mesh_instance_create(RID p_base) override;
+ 	virtual void mesh_instance_free(RID p_rid) override;
+ 	virtual void mesh_instance_set_skeleton(RID p_mesh_instance, RID p_skeleton) override;

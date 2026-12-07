@@ -1,0 +1,242 @@
+diff --git a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+index 370d3b6..c0db463 100644
+--- a/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
++++ b/servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp
+@@ -3332,7 +3332,8 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
+ 				memcpy(lut1_data.ptrw(), LTC_LUT1, lut1_size);
+ 				lut1_image = Image::create_from_data(dimensions, dimensions, false, Image::FORMAT_RGBAF, lut1_data);
+ 
+-				ltc.lut1_texture = RS::get_singleton()->texture_2d_create(lut1_image);
++				ltc.lut1_texture = RSG::texture_storage->texture_allocate();
++				RSG::texture_storage->texture_2d_initialize(ltc.lut1_texture, lut1_image);
+ 
+ 				int lut2_bytes = 4 * dimensions * dimensions;
+ 				size_t lut2_size = lut2_bytes * 4;
+@@ -3344,7 +3345,8 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
+ 				memcpy(lut2_data.ptrw(), LTC_LUT2, lut2_size);
+ 				lut2_image = Image::create_from_data(dimensions, dimensions, false, Image::FORMAT_RGBAF, lut2_data);
+ 
+-				ltc.lut2_texture = RS::get_singleton()->texture_2d_create(lut2_image);
++				ltc.lut2_texture = RSG::texture_storage->texture_allocate();
++				RSG::texture_storage->texture_2d_initialize(ltc.lut2_texture, lut2_image);
+ 			}
+ 		}
+ 
+@@ -5285,10 +5287,10 @@ RenderForwardClustered::~RenderForwardClustered() {
+ 	dfg_lut.shader.version_free(dfg_lut.shader_version);
+ 
+ 	if (ltc.lut1_texture.is_valid()) {
+-		RS::get_singleton()->free_rid(ltc.lut1_texture);
++		RSG::texture_storage->texture_free(ltc.lut1_texture);
+ 	}
+ 	if (ltc.lut2_texture.is_valid()) {
+-		RS::get_singleton()->free_rid(ltc.lut2_texture);
++		RSG::texture_storage->texture_free(ltc.lut2_texture);
+ 	}
+ 
+ 	{
+diff --git a/servers/rendering/renderer_rd/storage_rd/material_storage.cpp b/servers/rendering/renderer_rd/storage_rd/material_storage.cpp
+index d4906c9..63342fd 100644
+--- a/servers/rendering/renderer_rd/storage_rd/material_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/material_storage.cpp
+@@ -36,7 +36,9 @@
+ #include "core/math/projection.h"
+ #include "core/templates/local_vector.h"
+ #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
++#ifndef SCOUNDRILL_OFFSCREEN_ONLY
+ #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
++#endif
+ #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
+ #include "servers/rendering/storage/variant_converters.h"
+ 
+@@ -2628,10 +2630,12 @@ RSE::CullMode RendererRD::MaterialStorage::material_get_cull_mode(RID p_material
+ 			return (RSE::CullMode)sd_clustered->cull_mode;
+ 		}
+ 
++#ifndef SCOUNDRILL_OFFSCREEN_ONLY
+ 		RendererSceneRenderImplementation::SceneShaderForwardMobile::ShaderData *sd_mobile = dynamic_cast<RendererSceneRenderImplementation::SceneShaderForwardMobile::ShaderData *>(material->shader->data);
+ 		if (sd_mobile) {
+ 			return (RSE::CullMode)sd_mobile->cull_mode;
+ 		}
++#endif
+ 	}
+ 	return RSE::CULL_MODE_DISABLED;
+ }
+diff --git a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+index 520fda3..81f8e6f 100644
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+@@ -353,7 +353,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
+ 
+ 	uint64_t surface_version = p_surface.format & (uint64_t(RSE::ARRAY_FLAG_FORMAT_VERSION_MASK) << RSE::ARRAY_FLAG_FORMAT_VERSION_SHIFT);
+ 	RenderingServerTypes::SurfaceData new_surface = p_surface;
+-#ifdef DISABLE_DEPRECATED
++#if defined(DISABLE_DEPRECATED) || defined(SCOUNDRILL_OFFSCREEN_ONLY)
+ 
+ 	ERR_FAIL_COND_MSG(surface_version != RSE::ARRAY_FLAG_FORMAT_CURRENT_VERSION, "Surface version provided (" + itos(int(surface_version >> RSE::ARRAY_FLAG_FORMAT_VERSION_SHIFT)) + ") does not match current version (" + itos(RSE::ARRAY_FLAG_FORMAT_CURRENT_VERSION >> RSE::ARRAY_FLAG_FORMAT_VERSION_SHIFT) + ")");
+ 
+diff --git a/servers/rendering/renderer_scene_cull.cpp b/servers/rendering/renderer_scene_cull.cpp
+index 0bdb74f..2f997e1 100644
+--- a/servers/rendering/renderer_scene_cull.cpp
++++ b/servers/rendering/renderer_scene_cull.cpp
+@@ -34,6 +34,7 @@
+ #include "core/config/project_settings.h"
+ #include "core/math/geometry_3d.h"
+ #include "core/object/callable_mp.h"
++#include "core/object/message_queue.h"
+ #include "core/object/worker_thread_pool.h"
+ #include "servers/rendering/rendering_light_culler.h"
+ #include "servers/rendering/rendering_server.h"
+@@ -3000,7 +3001,11 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
+ 							RSG::particles_storage->particles_request_process(idata.base_rid);
+ 							cull_data.cull->lock.unlock();
+ 
++#ifdef SCOUNDRILL_OFFSCREEN_ONLY
++							callable_mp_static(&RendererSceneCull::_scene_particles_set_view_axis).bind(idata.base_rid, -cull_data.cam_transform.basis.get_column(2).normalized(), cull_data.cam_transform.basis.get_column(1).normalized()).call_deferred();
++#else
+ 							RS::get_singleton()->call_on_render_thread(callable_mp_static(&RendererSceneCull::_scene_particles_set_view_axis).bind(idata.base_rid, -cull_data.cam_transform.basis.get_column(2).normalized(), cull_data.cam_transform.basis.get_column(1).normalized()));
++#endif
+ 							//particles visible? request redraw
+ 							RenderingServerDefault::redraw_request();
+ 						}
+diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
+index d2b235f..8bf1944 100644
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -3653,6 +3653,10 @@ TypedArray<StringName> RenderingServer::_global_shader_parameter_get_list() cons
+ }
+ 
+ void RenderingServer::init() {
++	register_renderer_defaults();
++}
++
++void RenderingServer::register_renderer_defaults() {
+ 	// These are overrides, even if they are false Godot will still
+ 	// import the texture formats that the host platform needs.
+ 	// See `const bool can_s3tc_bptc` in the resource importer.
+diff --git a/servers/rendering/rendering_server.h b/servers/rendering/rendering_server.h
+index 4a5f852..77d968c 100644
+--- a/servers/rendering/rendering_server.h
++++ b/servers/rendering/rendering_server.h
+@@ -966,6 +966,7 @@ public:
+ 	virtual void draw(bool p_swap_buffers = true, double frame_step = 0.0) = 0;
+ 	virtual void sync() = 0;
+ 	virtual bool has_changed() const = 0;
++	static void register_renderer_defaults();
+ 	virtual void init();
+ 	virtual void finish() = 0;
+ 	virtual void tick() = 0;
+diff --git a/servers/rendering/shader_compiler.cpp b/servers/rendering/shader_compiler.cpp
+index 56e6040..d64cc77 100644
+--- a/servers/rendering/shader_compiler.cpp
++++ b/servers/rendering/shader_compiler.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "shader_compiler.h"
+ 
++#include "servers/rendering/renderer_compositor.h"
+ #include "servers/rendering/rendering_server.h"
+ #include "servers/rendering/rendering_server_globals.h"
+ #include "servers/rendering/shader_types.h"
+@@ -42,7 +43,7 @@ static String _mktab(int p_level) {
+ 
+ static String _typestr(SL::DataType p_type) {
+ 	String type = ShaderLanguage::get_datatype_name(p_type);
+-	if (!RS::get_singleton()->is_low_end() && ShaderLanguage::is_sampler_type(p_type)) {
++	if (!RendererCompositor::is_low_end() && ShaderLanguage::is_sampler_type(p_type)) {
+ 		type = type.replace("sampler", "texture"); //we use textures instead of samplers in Vulkan GLSL
+ 	}
+ 	return type;
+@@ -587,7 +588,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
+ 
+ 				if (SL::is_sampler_type(uniform.type)) {
+ 					// Texture layouts are different for OpenGL GLSL and Vulkan GLSL
+-					if (!RS::get_singleton()->is_low_end()) {
++					if (!RendererCompositor::is_low_end()) {
+ 						ucode = "layout(set = " + itos(actions.texture_layout_set) + ", binding = " + itos(actions.base_texture_binding_index + uniform.texture_binding) + ") ";
+ 					}
+ 					ucode += "uniform ";
+@@ -722,7 +723,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
+ 
+ 				vcode += ";\n";
+ 				// GLSL ES 3.0 does not allow layout qualifiers for varyings
+-				if (!RS::get_singleton()->is_low_end()) {
++				if (!RendererCompositor::is_low_end()) {
+ 					r_gen_code.stage_globals[STAGE_VERTEX] += "layout(location=" + itos(index) + ") ";
+ 					r_gen_code.stage_globals[STAGE_FRAGMENT] += "layout(location=" + itos(index) + ") ";
+ 				}
+@@ -1302,7 +1303,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
+ 									break;
+ 							}
+ 
+-							if (correct_texture_uniform && !RS::get_singleton()->is_low_end()) {
++							if (correct_texture_uniform && !RendererCompositor::is_low_end()) {
+ 								// Need to map from texture to sampler in order to sample when using Vulkan GLSL.
+ 								String sampler_name;
+ 								bool is_depth_texture = false;
+@@ -1371,7 +1372,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
+ 								}
+ 
+ 								code += data_type_name + "(" + node_code + ", " + sampler_name + ")";
+-							} else if (correct_texture_uniform && RS::get_singleton()->is_low_end()) {
++							} else if (correct_texture_uniform && RendererCompositor::is_low_end()) {
+ 								// Texture function on low end hardware (i.e. OpenGL).
+ 
+ 								if (shader->uniforms.has(texture_uniform)) {
+@@ -1414,7 +1415,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
+ 					}
+ 					code += ")";
+ 					if (is_screen_texture && !texture_func_returns_data && actions.apply_luminance_multiplier) {
+-						if (RS::get_singleton()->is_low_end()) {
++						if (RendererCompositor::is_low_end()) {
+ 							code = "(" + code + " / vec4(vec3(scene_data_block.data.luminance_multiplier), 1.0))";
+ 						} else {
+ 							code = "(" + code + " * vec4(vec3(sc_luminance_multiplier()), 1.0))";
+diff --git a/servers/rendering/shader_language.cpp b/servers/rendering/shader_language.cpp
+index d8c876b..ab10294 100644
+--- a/servers/rendering/shader_language.cpp
++++ b/servers/rendering/shader_language.cpp
+@@ -35,6 +35,7 @@
+ #include "core/templates/local_vector.h"
+ #include "core/templates/rb_set.h"
+ #include "servers/rendering/renderer_compositor.h"
++#include "servers/rendering/renderer_compositor.h"
+ #include "servers/rendering/rendering_server.h"
+ #include "servers/rendering/rendering_server_globals.h"
+ #include "servers/rendering/shader_types.h"
+@@ -3705,7 +3706,7 @@ bool ShaderLanguage::_validate_function_call(BlockNode *p_block, const FunctionI
+ 				}
+ 
+ 				if (!fail) {
+-					if (RenderingServer::get_singleton()->is_low_end()) {
++					if (RendererCompositor::is_low_end()) {
+ 						if (builtin_func_defs[idx].high_end) {
+ 							fail = true;
+ 							unsupported_builtin = true;
+@@ -11788,7 +11789,7 @@ Error ShaderLanguage::complete(const String &p_code, const ShaderCompileInfo &p_
+ 				}
+ 
+ 				int idx = 0;
+-				bool low_end = RenderingServer::get_singleton()->is_low_end();
++				bool low_end = RendererCompositor::is_low_end();
+ 
+ 				if (stages) {
+ 					// Stage functions can be used in custom functions as well, that why need to check them all.
+@@ -11814,7 +11815,7 @@ Error ShaderLanguage::complete(const String &p_code, const ShaderCompileInfo &p_
+ 
+ 			} else { // sub-class
+ 				int idx = 0;
+-				bool low_end = RenderingServer::get_singleton()->is_low_end();
++				bool low_end = RendererCompositor::is_low_end();
+ 
+ 				while (builtin_func_defs[idx].name) {
+ 					if (low_end && builtin_func_defs[idx].high_end) {
+@@ -11974,7 +11975,7 @@ Error ShaderLanguage::complete(const String &p_code, const ShaderCompileInfo &p_
+ 			}
+ 
+ 			int idx = 0;
+-			bool low_end = RenderingServer::get_singleton()->is_low_end();
++			bool low_end = RendererCompositor::is_low_end();
+ 
+ 			while (builtin_func_defs[idx].name) {
+ 				if ((low_end && builtin_func_defs[idx].high_end) || _check_restricted_func(builtin_func_defs[idx].name, block_function)) {

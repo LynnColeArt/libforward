@@ -1,0 +1,3 @@
+100 warm 2048x2048 dispatches + 1920x1080 scene frames: 36741158 ns wall including final texture readback; 1600 parameter bytes, zero source texture patches
+100 warm rebind/dispatch/retire + 1920x1080 scene frames: 41859597 ns wall including final texture readback; shared pipeline, zero source uploads
+PASS hardware persistent compute: texture arrays, parameter updates, bounded dispatch, material consumption, explicit readback and lifetimes
