@@ -40,6 +40,13 @@ references forbidden and exports the C entry points. The build outputs
 include the C host, link map, compiler inputs, dynamic dependency list and
 symbol exports. The scratch upstream checkout is needed during the build.
 
+The standalone builder compiles the editing wrapper with `-O2` for its CPU
+vertex packing and validation loops. Engine objects and the other wrappers
+inherit the extraction probe flags. The build retains the pinned target,
+single precision, and disabled float contraction. Pass
+`--editing-optimization none` to reproduce the diagnostic configuration.
+The recorded compiler invocations include the effective wrapper flags.
+
 To check the C ABI from Zig 0.16, build and run the small Zig host against
 the same output:
 
