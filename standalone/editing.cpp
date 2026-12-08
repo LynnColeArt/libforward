@@ -92,7 +92,7 @@ enum class MeshRepair { none, positions, shaded };
 
 struct Mesh {
     RID id;
-    LocalVector<scoundrill_position> positions;
+    Vector<scoundrill_position> positions;
     uint32_t users = 0;
     uint32_t joint_count = 0, morph_count = 0;
     bool shaded = false;
@@ -158,24 +158,26 @@ bool valid_bounds(scoundrill_position minimum, scoundrill_position extent) {
         extent.x >= 0 && extent.y >= 0 && extent.z >= 0;
 }
 
-bool pack_morphs(const scoundrill_mesh_deformation &deformation, uint32_t count, Array &shapes) {
+Result pack_morphs(const scoundrill_mesh_deformation &deformation, uint32_t count, Array &shapes) {
+    if (shapes.resize(deformation.morph_count) != OK) return SCOUNDRILL_RD_DEVICE_ERROR;
     for (uint32_t shape = 0; shape < deformation.morph_count; ++shape) {
         const auto &target = deformation.morphs[shape];
         if (!target.positions || !target.normals || !target.tangents) {
-            return false;
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
         PackedVector3Array positions, normals;
         PackedFloat32Array tangents;
-        positions.resize(count);
-        normals.resize(count);
-        tangents.resize(size_t(count) * 4);
+        if (positions.resize(count) != OK || normals.resize(count) != OK ||
+                tangents.resize(size_t(count) * 4) != OK) {
+            return SCOUNDRILL_RD_DEVICE_ERROR;
+        }
         auto *p = positions.ptrw();
         auto *n = normals.ptrw();
         auto *t = tangents.ptrw();
         for (uint32_t i = 0; i < count; ++i) {
             if (!finite_position(target.positions[i]) ||
                     !valid_vertex_frame(target.normals[i], target.tangents[i])) {
-                return false;
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
             }
             p[i] = vector(target.positions[i]);
             n[i] = vector(target.normals[i]);
@@ -186,23 +188,24 @@ bool pack_morphs(const scoundrill_mesh_deformation &deformation, uint32_t count,
             t[i * 4 + 3] = tangent.handedness;
         }
         Array arrays;
-        arrays.resize(RSE::ARRAY_MAX);
+        if (arrays.resize(RSE::ARRAY_MAX) != OK) return SCOUNDRILL_RD_DEVICE_ERROR;
         arrays[RSE::ARRAY_VERTEX] = positions;
         arrays[RSE::ARRAY_NORMAL] = normals;
         arrays[RSE::ARRAY_TANGENT] = tangents;
-        shapes.push_back(arrays);
+        shapes[shape] = arrays;
     }
-    return true;
+    return SCOUNDRILL_RD_OK;
 }
 
-bool pack_skin(const scoundrill_mesh_deformation &deformation, uint32_t count, Array &arrays) {
+Result pack_skin(const scoundrill_mesh_deformation &deformation, uint32_t count, Array &arrays) {
     if (!deformation.joint_count) {
-        return true;
+        return SCOUNDRILL_RD_OK;
     }
     PackedInt32Array joints;
     PackedFloat32Array weights;
-    joints.resize(size_t(count) * 4);
-    weights.resize(size_t(count) * 4);
+    if (joints.resize(size_t(count) * 4) != OK || weights.resize(size_t(count) * 4) != OK) {
+        return SCOUNDRILL_RD_DEVICE_ERROR;
+    }
     auto *joint_out = joints.ptrw();
     auto *weight_out = weights.ptrw();
     for (uint32_t i = 0; i < count; ++i) {
@@ -211,19 +214,19 @@ bool pack_skin(const scoundrill_mesh_deformation &deformation, uint32_t count, A
         for (uint32_t j = 0; j < 4; ++j) {
             const float weight = skin.weights[j];
             if (skin.joints[j] >= deformation.joint_count || !std::isfinite(weight) || weight < 0 || weight > 1) {
-                return false;
+                return SCOUNDRILL_RD_INVALID_ARGUMENT;
             }
             joint_out[i * 4 + j] = skin.joints[j];
             weight_out[i * 4 + j] = weight;
             total += weight;
         }
         if (std::abs(total - 1) > 0.0001f) {
-            return false;
+            return SCOUNDRILL_RD_INVALID_ARGUMENT;
         }
     }
     arrays[RSE::ARRAY_BONES] = joints;
     arrays[RSE::ARRAY_WEIGHTS] = weights;
-    return true;
+    return SCOUNDRILL_RD_OK;
 }
 
 scoundrill_position abi_vector(const Vector3 &value) {
@@ -268,7 +271,7 @@ bool valid_light(const scoundrill_light *light) {
         light->spot_angle_degrees < 180;
 }
 
-AABB bounds(const LocalVector<scoundrill_position> &positions) {
+AABB bounds(const Vector<scoundrill_position> &positions) {
     scoundrill_position lo = positions[0], hi = lo;
     for (uint32_t i = 1; i < positions.size(); ++i) {
         const auto &p = positions[i];
@@ -738,7 +741,7 @@ public:
 
         Mesh mesh;
         mesh.shaded = shaded;
-        mesh.positions.resize(count);
+        if (mesh.positions.resize(count) != OK) return SCOUNDRILL_RD_DEVICE_ERROR;
         PackedVector3Array positions;
         PackedVector2Array uv;
         PackedVector3Array normal_data;
@@ -749,6 +752,7 @@ public:
                 (shaded && (normal_data.resize(count) != OK || tangent_data.resize(size_t(count) * 4) != OK))) {
             return SCOUNDRILL_RD_DEVICE_ERROR;
         }
+        auto *cached_positions = mesh.positions.ptrw();
         auto *position_out = positions.ptrw();
         auto *uv_out = uv.ptrw();
         auto *normal_out = normal_data.ptrw();
@@ -756,7 +760,7 @@ public:
         auto *index_out = index_data.ptrw();
         for (uint32_t i = 0; i < count; ++i) {
             const auto &vertex = vertices[i];
-            mesh.positions[i] = vertex.position;
+            cached_positions[i] = vertex.position;
             position_out[i] = vector(vertex.position);
             uv_out[i] = Vector2(vertex.u, vertex.v);
             if (shaded) {
@@ -773,7 +777,7 @@ public:
         }
 
         Array arrays;
-        arrays.resize(RSE::ARRAY_MAX);
+        if (arrays.resize(RSE::ARRAY_MAX) != OK) return SCOUNDRILL_RD_DEVICE_ERROR;
         arrays[RSE::ARRAY_VERTEX] = positions;
         arrays[RSE::ARRAY_TEX_UV] = uv;
         arrays[RSE::ARRAY_INDEX] = index_data;
@@ -783,9 +787,10 @@ public:
         }
         Array shapes;
         if (deformation) {
-            if (!pack_skin(*deformation, count, arrays) || !pack_morphs(*deformation, count, shapes)) {
-                return SCOUNDRILL_RD_INVALID_ARGUMENT;
-            }
+            const Result skin_result = pack_skin(*deformation, count, arrays);
+            if (skin_result != SCOUNDRILL_RD_OK) return skin_result;
+            const Result morph_result = pack_morphs(*deformation, count, shapes);
+            if (morph_result != SCOUNDRILL_RD_OK) return morph_result;
             mesh.joint_count = deformation->joint_count;
             mesh.morph_count = deformation->morph_count;
         }
@@ -828,7 +833,7 @@ public:
             return fail_mesh_upload(*mesh, MeshRepair::positions);
         }
         finish_mesh_repair(*mesh);
-        std::memcpy(mesh->positions.ptr() + first, positions, bytes);
+        std::memcpy(mesh->positions.ptrw() + first, positions, bytes);
         RSG::mesh_storage->mesh_set_custom_aabb(mesh->id, bounds(mesh->positions));
         return SCOUNDRILL_RD_OK;
     }
@@ -897,7 +902,7 @@ public:
         finish_mesh_repair(*mesh);
         {
             ScoundrillTraceScope trace("mesh_cache_positions", position_bytes, 0);
-            std::memcpy(mesh->positions.ptr() + first, positions, position_bytes);
+            std::memcpy(mesh->positions.ptrw() + first, positions, position_bytes);
         }
         AABB updated_bounds;
         {
