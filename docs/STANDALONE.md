@@ -113,6 +113,29 @@ partial and full updates against a rebuilt, normally shaded reference and
 checks that invalid updates leave the result unchanged. Packed positions are
 float32 triples, and each shaded vertex adds eight bytes of octahedral normal
 and tangent data. Existing meshes keep their UV and index buffers.
+A vertex upload that fails in RenderingDevice returns `SCOUNDRILL_RD_DEVICE_ERROR`
+through the existing C ABI. The edited mesh needs repair and the current scene
+frame is invalidated. Until all affected meshes are repaired or destroyed,
+scene rendering returns `DEVICE_ERROR` and the frame cannot be read or leased.
+After a positions-only failure a full positions update can repair the mesh.
+After a shaded failure, only a full shaded update or mesh replacement can do so.
+Callers can retain copies of previously completed images. CPU positions and
+bounds commit only after all writes succeed. Initial mesh creation also checks
+that the required device buffers exist before issuing a handle.
+
+A separate hardware fault test replaces the staging allocator's return for
+selected writes and makes one reconstruction vertex allocation return a null
+handle. It uses a scratch library, with no fault controls in production.
+
+```sh
+python3 tools/check_mesh_upload_failures.py --source "$godot_source" \
+  --build "$renderer_out" --output "$fault_out"
+```
+
+This covers observable staging errors and missing buffer handles. The engine
+still has void operations during initial buffer transfer and queue submission.
+This test provides no guarantee for unobservable driver or process failures.
+
 The instance API accepts a
 column-basis transform and can override local culling bounds.
 
