@@ -1,0 +1,150 @@
+--- a/servers/rendering/rendering_device.cpp
++++ b/servers/rendering/rendering_device.cpp
+@@ -859,16 +859,20 @@
+ Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data, uint32_t p_required_align) {
+ 	uint32_t transfer_worker_offset;
+ 	TransferWorker *transfer_worker = _acquire_transfer_worker(p_data.size(), p_required_align, transfer_worker_offset);
++	ERR_FAIL_NULL_V(transfer_worker, ERR_CANT_CREATE);
++
++	// Copy to the worker's staging buffer.
++	uint8_t *data_ptr = driver->buffer_map(transfer_worker->staging_buffer);
++	if (!data_ptr) {
++		_release_transfer_worker(transfer_worker);
++		return ERR_CANT_CREATE;
++	}
+ 	p_buffer->transfer_worker_index = transfer_worker->index;
+ 
+ 	{
+ 		MutexLock lock(transfer_worker->operations_mutex);
+ 		p_buffer->transfer_worker_operation = ++transfer_worker->operations_counter;
+ 	}
+-
+-	// Copy to the worker's staging buffer.
+-	uint8_t *data_ptr = driver->buffer_map(transfer_worker->staging_buffer);
+-	ERR_FAIL_NULL_V(data_ptr, ERR_CANT_CREATE);
+ 
+ 	memcpy(data_ptr + transfer_worker_offset, p_data.ptr(), p_data.size());
+ 	driver->buffer_unmap(transfer_worker->staging_buffer);
+@@ -1486,8 +1490,10 @@
+ 	buffer.draw_tracker = RDG::resource_tracker_create();
+ 	buffer.draw_tracker->buffer_driver_id = buffer.driver_id;
+ 
+-	if (p_data.size()) {
+-		_buffer_initialize(&buffer, p_data);
++	if (p_data.size() && _buffer_initialize(&buffer, p_data) != OK) {
++		RDG::resource_tracker_free(buffer.draw_tracker);
++		driver->buffer_free(buffer.driver_id);
++		return RID();
+ 	}
+ 
+ 	_THREAD_SAFE_LOCK_
+@@ -2145,6 +2151,12 @@
+ 		const bool copy_pass = (pass == 1);
+ 		if (copy_pass) {
+ 			transfer_worker = _acquire_transfer_worker(staging_local_offset, required_align, staging_worker_offset);
++			ERR_FAIL_NULL_V(transfer_worker, ERR_CANT_CREATE);
++			write_ptr = driver->buffer_map(transfer_worker->staging_buffer);
++			if (!write_ptr) {
++				_release_transfer_worker(transfer_worker);
++				return ERR_CANT_CREATE;
++			}
+ 			texture->transfer_worker_index = transfer_worker->index;
+ 
+ 			{
+@@ -2154,8 +2166,6 @@
+ 
+ 			staging_local_offset = 0;
+ 
+-			write_ptr = driver->buffer_map(transfer_worker->staging_buffer);
+-			ERR_FAIL_NULL_V(write_ptr, ERR_CANT_CREATE);
+ 
+ 			if (driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+ 				// Transition the texture to the optimal layout.
+@@ -3852,8 +3862,10 @@
+ 		buffer.draw_tracker->buffer_driver_id = buffer.driver_id;
+ 	}
+ 
+-	if (p_data.size()) {
+-		_buffer_initialize(&buffer, p_data);
++	if (p_data.size() && _buffer_initialize(&buffer, p_data) != OK) {
++		RDG::resource_tracker_free(buffer.draw_tracker);
++		driver->buffer_free(buffer.driver_id);
++		return RID();
+ 	}
+ 
+ 	_THREAD_SAFE_LOCK_
+@@ -4069,8 +4081,10 @@
+ 		index_buffer.draw_tracker->buffer_driver_id = index_buffer.driver_id;
+ 	}
+ 
+-	if (p_data.size()) {
+-		_buffer_initialize(&index_buffer, p_data);
++	if (p_data.size() && _buffer_initialize(&index_buffer, p_data) != OK) {
++		RDG::resource_tracker_free(index_buffer.draw_tracker);
++		driver->buffer_free(index_buffer.driver_id);
++		return RID();
+ 	}
+ 
+ 	_THREAD_SAFE_LOCK_
+@@ -7240,8 +7254,13 @@
+ 			}
+ 
+ 			uint32_t new_staging_buffer_size = Math::next_power_of_2(expected_buffer_size);
++			transfer_worker->staging_buffer = driver->buffer_create(new_staging_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
++			if (!transfer_worker->staging_buffer.id) {
++				transfer_worker->staging_buffer_size_allocated = 0;
++				_release_transfer_worker(transfer_worker);
++				return nullptr;
++			}
+ 			transfer_worker->staging_buffer_size_allocated = new_staging_buffer_size;
+-			transfer_worker->staging_buffer = driver->buffer_create(new_staging_buffer_size, RDD::BUFFER_USAGE_TRANSFER_FROM_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+ 		}
+ 	}
+ 
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -1295,16 +1295,13 @@
+ 	int index_array_size = offsets[RSE::ARRAY_INDEX] * index_array_len;
+ 
+ 	Vector<uint8_t> vertex_array;
+-	vertex_array.resize(vertex_array_size);
+-
+ 	Vector<uint8_t> attrib_array;
+-	attrib_array.resize(attrib_array_size);
+-
+ 	Vector<uint8_t> skin_array;
+-	skin_array.resize(skin_array_size);
+-
+ 	Vector<uint8_t> index_array;
+-	index_array.resize(index_array_size);
++	if (vertex_array.resize(vertex_array_size) != OK || attrib_array.resize(attrib_array_size) != OK ||
++			skin_array.resize(skin_array_size) != OK || index_array.resize(index_array_size) != OK) {
++		return ERR_OUT_OF_MEMORY;
++	}
+ 
+ 	AABB aabb;
+ 	Vector<AABB> bone_aabb;
+@@ -1320,7 +1317,9 @@
+ 		uint32_t bs_format = format & RSE::ARRAY_FORMAT_BLEND_SHAPE_MASK;
+ 		for (int i = 0; i < p_blend_shapes.size(); i++) {
+ 			Vector<uint8_t> vertex_array_shape;
+-			vertex_array_shape.resize(vertex_array_size);
++			if (vertex_array_shape.resize(vertex_array_size) != OK) {
++				return ERR_OUT_OF_MEMORY;
++			}
+ 			Vector<uint8_t> noindex;
+ 			Vector<uint8_t> noattrib;
+ 			Vector<uint8_t> noskin;
+@@ -1331,7 +1330,11 @@
+ 			aabb.merge_with(laabb);
+ 			ERR_FAIL_COND_V_MSG(err2 != OK, ERR_INVALID_DATA, "Invalid blend shape array format for surface.");
+ 
+-			blend_shape_data.append_array(vertex_array_shape);
++			const int previous_size = blend_shape_data.size();
++			if (blend_shape_data.resize(int64_t(previous_size) + vertex_array_size) != OK) {
++				return ERR_OUT_OF_MEMORY;
++			}
++			memcpy(blend_shape_data.ptrw() + previous_size, vertex_array_shape.ptr(), vertex_array_size);
+ 		}
+ 	}
+ 	Vector<RenderingServerTypes::SurfaceData::LOD> lods;

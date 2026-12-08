@@ -39,6 +39,13 @@ FAILED_CREATE = """
 """
 
 
+BUFFER_MAP = "uint8_t *data_ptr = driver->buffer_map(transfer_worker->staging_buffer);"
+FAILED_MAP = """unsigned size;
+    const char *fault = std::getenv("SCOUNDRILL_TEST_BUFFER_MAP");
+    uint8_t *data_ptr = fault && std::sscanf(fault, "%u", &size) == 1 && size == p_data.size() ?
+            nullptr : driver->buffer_map(transfer_worker->staging_buffer);"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True, help="Scratch pinned Godot checkout")
@@ -71,9 +78,12 @@ def main():
             raise RuntimeError("expected a single staging allocation in the buffer update loop")
         if code.count(VERTEX_CREATE) != 1:
             raise RuntimeError("expected one vertex buffer creation implementation")
+        if code.count(BUFFER_MAP) != 1:
+            raise RuntimeError("expected one initial buffer map")
         patched.write_text("#include <cstdio>\n#include <cstdlib>\n" +
                            code.replace(STAGING_CALL, INJECTED_CALL)
-                           .replace(VERTEX_CREATE, VERTEX_CREATE + FAILED_CREATE))
+                           .replace(VERTEX_CREATE, VERTEX_CREATE + FAILED_CREATE)
+                           .replace(BUFFER_MAP, FAILED_MAP))
         subprocess.run(command, cwd=source, check=True)
     finally:
         subprocess.run([*patch, "--reverse"], check=True)
@@ -93,7 +103,7 @@ def main():
                     "-lscoundrill_renderer", "-Wl,-rpath,$ORIGIN", "-o", str(smoke)], check=True)
     environment = {key: value for key, value in os.environ.items()
                    if key not in ("DISPLAY", "WAYLAND_DISPLAY", "LD_LIBRARY_PATH", "SCOUNDRILL_TEST_UPLOAD",
-                                  "SCOUNDRILL_TEST_VERTEX_CREATE")}
+                                  "SCOUNDRILL_TEST_VERTEX_CREATE", "SCOUNDRILL_TEST_BUFFER_MAP")}
     subprocess.run([str(smoke)], env=environment, timeout=120, check=True)
 
 

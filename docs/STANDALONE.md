@@ -124,17 +124,17 @@ bounds commit only after all writes succeed. Initial mesh creation also checks
 that the required device buffers exist before issuing a handle.
 
 A separate hardware fault test replaces the staging allocator's return for
-selected writes and makes one reconstruction vertex allocation return a null
-handle. It uses a scratch library, with no fault controls in production.
+selected writes and exercises a missing vertex allocation and a failed initial
+staging map during reconstruction. It uses a scratch library, with no fault controls in production.
 
 ```sh
 python3 tools/check_mesh_upload_failures.py --source "$godot_source" \
   --build "$renderer_out" --output "$fault_out"
 ```
 
-This covers observable staging errors and missing buffer handles. The engine
-still has void operations during initial buffer transfer and queue submission.
-This test provides no guarantee for unobservable driver or process failures.
+This covers observable staging errors and missing buffer handles. A successful
+CPU-side update still provides no guarantee for deferred driver failures,
+queue submission failures with no propagated result, or process termination.
 
 The instance API accepts a
 column-basis transform and can override local culling bounds.

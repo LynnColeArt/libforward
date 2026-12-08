@@ -100,6 +100,11 @@ static int verify_failure(scoundrill_rd *device, unsigned offset, unsigned bytes
                         indices, 3, &mesh) == SCOUNDRILL_RD_DEVICE_ERROR);
             CHECK(mesh == 0);
             CHECK(unsetenv("SCOUNDRILL_TEST_VERTEX_CREATE") == 0);
+            CHECK(setenv("SCOUNDRILL_TEST_BUFFER_MAP", "60", 1) == 0);
+            CHECK(scoundrill_rd_mesh_create_shaded(device, vertices, normals, tangents, 3,
+                        indices, 3, &mesh) == SCOUNDRILL_RD_DEVICE_ERROR);
+            CHECK(mesh == 0);
+            CHECK(unsetenv("SCOUNDRILL_TEST_BUFFER_MAP") == 0);
             CHECK(scoundrill_rd_mesh_create_shaded(device, vertices, normals, tangents, 3,
                         indices, 3, &mesh) == SCOUNDRILL_RD_OK);
             CHECK(scoundrill_rd_instance_create(device, mesh, material, origin, &instance) ==
