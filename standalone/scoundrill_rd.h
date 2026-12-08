@@ -175,7 +175,8 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_light_create(scoundrill_rd 
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_light_update(scoundrill_rd *device,
     scoundrill_resource light, const scoundrill_light *settings);
 /* Optional stats measure the GPU scene commands and device-owned memory.
- * Texture patch bytes count input payload staged since the previous render. */
+ * Texture patch bytes count input payload staged since the previous render.
+ * DEVICE_ERROR if any scene mesh needs repair after a failed vertex upload. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_render(scoundrill_rd *device,
     double delta_seconds, scoundrill_frame_stats *stats);
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_scene_read_rgba8(scoundrill_rd *device,
@@ -271,11 +272,15 @@ SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_create_deformable(scou
     const scoundrill_vertex *vertices, const scoundrill_position *normals,
     const scoundrill_tangent *tangents, uint32_t vertex_count, const uint32_t *indices,
     uint32_t index_count, const scoundrill_mesh_deformation *deformation, scoundrill_resource *out);
+/* A failed device write invalidates the scene's current frame and blocks rendering.
+ * Repair the mesh with a successful whole-buffer update or destroy it. A failed
+ * shaded upload requires a whole shaded update. Invalid inputs do not write. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_positions(scoundrill_rd *device,
     scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions, uint32_t count);
 /* Update a contiguous range of a CPU-shaded mesh. All arrays have count entries.
  * Preserves topology, UVs, material and instance handles, and updates local bounds.
- * Meshes with GPU skinning or morph targets use their deformation API instead. */
+ * Meshes with GPU skinning or morph targets use their deformation API instead.
+ * Device write failures follow the mesh repair contract above. */
 SCOUNDRILL_RD_API scoundrill_rd_result scoundrill_rd_mesh_update_shaded(scoundrill_rd *device,
     scoundrill_resource mesh, uint32_t first, const scoundrill_position *positions,
     const scoundrill_position *normals, const scoundrill_tangent *tangents, uint32_t count);

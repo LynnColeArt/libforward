@@ -1,0 +1,56 @@
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.h
+@@ -383,6 +383,8 @@
+ 	virtual RSE::BlendShapeMode mesh_get_blend_shape_mode(RID p_mesh) const override;
+ 
+ 	virtual void mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
++	bool mesh_surface_buffers_valid(RID p_mesh, int p_surface) const;
++	Error mesh_surface_update_vertex_region_checked(RID p_mesh, int p_surface, uint32_t p_offset, const uint8_t *p_data, uint32_t p_size);
+ 	virtual void mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
+ 	virtual void mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
+ 	virtual void mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) override;
+--- a/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
++++ b/servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp
+@@ -568,17 +568,33 @@
+ 	return mesh->blend_shape_mode;
+ }
+ 
++bool MeshStorage::mesh_surface_buffers_valid(RID p_mesh, int p_surface) const {
++	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
++	ERR_FAIL_NULL_V(mesh, false);
++	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, false);
++	const Mesh::Surface &surface = *mesh->surfaces[p_surface];
++
++	return (!surface.vertex_buffer_size || surface.vertex_buffer.is_valid()) &&
++			(!surface.attribute_buffer_size || surface.attribute_buffer.is_valid()) &&
++			(!surface.skin_buffer_size || surface.skin_buffer.is_valid()) &&
++			(!surface.index_count || (surface.index_buffer.is_valid() && surface.index_array.is_valid())) &&
++			(!mesh->blend_shape_count || surface.blend_shape_buffer.is_valid()) &&
++			(!(mesh->blend_shape_count || surface.skin_buffer_size) || surface.uniform_set.is_valid());
++}
++
+ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+-	ERR_FAIL_COND(p_data.is_empty());
++	mesh_surface_update_vertex_region_checked(p_mesh, p_surface, p_offset, p_data.ptr(), p_data.size());
++}
++
++Error MeshStorage::mesh_surface_update_vertex_region_checked(RID p_mesh, int p_surface, uint32_t p_offset, const uint8_t *p_data, uint32_t p_size) {
++	ERR_FAIL_COND_V(!p_data || !p_size, ERR_INVALID_PARAMETER);
+ 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+-	ERR_FAIL_NULL(mesh);
+-	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+-	ERR_FAIL_COND(mesh->surfaces[p_surface]->vertex_buffer.is_null());
+-
+-	uint64_t data_size = p_data.size();
+-	const uint8_t *r = p_data.ptr();
+-
+-	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
++	ERR_FAIL_NULL_V(mesh, ERR_INVALID_PARAMETER);
++	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, ERR_INVALID_PARAMETER);
++	const RID buffer = mesh->surfaces[p_surface]->vertex_buffer;
++	ERR_FAIL_COND_V(buffer.is_null(), ERR_INVALID_PARAMETER);
++
++	return RD::get_singleton()->buffer_update(buffer, p_offset, p_size, p_data);
+ }
+ 
+ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
