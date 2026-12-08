@@ -39,7 +39,7 @@ def include_source(path):
             and Path(path).name not in EXCLUDED_RENDERER_FILES)
 
 
-def build(source, output, scons, jobs, log):
+def build(source, output, scons, jobs, editing_optimization, log):
     flags = [
         *SCONS_FLAGS, "disable_xr=yes", "extra_suffix=scoundrill", "cppdefines=SCOUNDRILL_OFFSCREEN_ONLY",
         "ccflags=-fPIC -ffunction-sections -fdata-sections -fvisibility=hidden",
@@ -65,6 +65,10 @@ def build(source, output, scons, jobs, log):
         compiler = shlex.split(template["command"])
         compiler[compiler.index(template["file"])] = str(standalone / f"{name}.cpp")
         compiler[compiler.index("-o") + 1] = str(wrapper)
+        if name == "editing" and editing_optimization == "speed":
+            # Keep the probe's engine configuration and floating-point flags.
+            # The standalone wrapper contains the per-vertex host loops.
+            compiler.append("-O2")
         run(compiler)
         bootstrap_commands.append(compiler)
         bootstrap_objects.append(str(wrapper))
@@ -83,6 +87,7 @@ def build(source, output, scons, jobs, log):
     (output / "build-inputs.json").write_text(json.dumps({
         "upstream_revision": PIN,
         "scons_flags": flags,
+        "editing_optimization": editing_optimization,
         "upstream_compile_commands": entries,
         "bootstrap_compile_commands": bootstrap_commands,
         "patches": [path.name for path in PATCHES],
@@ -101,6 +106,8 @@ def main():
     parser.add_argument("--scons", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--editing-optimization", choices=("speed", "none"), default="speed",
+                        help="Optimize the editing wrapper for speed (default) or retain probe flags")
     parser.add_argument("--test", action="store_true", help="Run the hardware smoke and failure case")
     args = parser.parse_args()
     if args.jobs < 1:
@@ -121,7 +128,7 @@ def main():
     subprocess.run(patch, cwd=source, check=True)
     try:
         with log_path.open("w") as log:
-            build(source, output, args.scons.resolve(strict=True), args.jobs, log)
+            build(source, output, args.scons.resolve(strict=True), args.jobs, args.editing_optimization, log)
         if args.test:
             environment = {key: value for key, value in os.environ.items()
                            if key not in ("DISPLAY", "WAYLAND_DISPLAY")}
