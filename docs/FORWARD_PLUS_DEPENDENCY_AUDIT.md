@@ -46,11 +46,6 @@ need compile, link and real-GPU verification.
   `8d106cbe6144c2dc7e881d61d2429c1a8a76e6b22ef48bd5e48dcf934953f71e`.
   This records local identity. For a fresh reference install, verify the
   release archive against upstream's published checksum.
-- Read the Cerebus viewport README and timing/geometry summary at
-  `93a75c2ed00567a75c5f7a3c5f441853c5175435`. Its timings and geometry
-  checks inform the fixture, with no source or assets copied and no changes to
-  Cerebus. Its roughly 24 ms GPU-backed update-to-render-fence figure includes
-  work outside the GPU timestamp scope and is context for the trial only.
 
 To reproduce the source verification from the extraction root:
 

@@ -1,57 +1,14 @@
-# Standalone renderer extraction: engineering handoff
+# Standalone renderer extraction
 
-November 24, 2026. Owner and decision maker: Lynn Cole (`lynncoleart`).
+libforward provides an independently buildable Forward+ renderer for host
+applications. It keeps render-scene management and the Vulkan RenderingDevice
+behind a C ABI. The host owns application and document state.
 
-## User intent
-
-Lynn chose the larger renderer-extraction project to obtain ownership, control and
-an independently maintainable renderer. Menchie Maker's current editing path has
-latency and incomplete UI workflows. A Godot viewport trial is promising, but the
-new project is specifically an extraction, not adoption of the whole Godot app.
-The UI foundation and Makeup Lab workflow are managed in the original session.
-
-The user will manage this new session. Start with a bounded dependency audit and
-first-build plan. Report findings and commit the audit; do not silently turn the
-initial audit into an open-ended full engine port.
-
-## Baselines and local references
-
-- Godot: `4.7.2-stable`, exact source revision
-  `ed1daf0bf001b61586d9930840f2f1394092c079`.
-- Source: <https://github.com/godotengine/godot>.
-- Cerebus trial: sibling checkout `../cerebus`, commit
-  `93a75c2ed00567a75c5f7a3c5f441853c5175435`.
-- Trial code/instructions: `../cerebus/experiments/godot_viewport/README.md`.
-- Trial evidence: `../cerebus/migration/godot-viewport/README.md` and `summary.json`.
-- Qualified machine: Linux x64, RTX 4070, NVIDIA driver 580.196.07.
-- Installed reference executable, when available locally:
-  `~/.local/share/menchie-maker/tools/godot-4.7.2/Godot_v4.7.2-stable_linux.x86_64`.
-
-Read the trial as a behavioral reference. Cerebus contains separate license
-notices, including an AGPL notice. Do not assume its implementation can be copied
-into this MIT repository. Author the extraction harness independently and verify
-licenses before reusing any code. Godot source is the primary permissive upstream.
-
-## What the trial established
-
-At 640x640 on the qualified machine, Godot diagnostic paint frames measured about
-24 ms. The current Studio synthetic hierarchical paint path measured about
-366 ms, including roughly 256 ms in full-tile composition/upload. Rendering
-techniques, lighting and display transforms differed, so these are editing-path
-measurements, not equal-quality rendering benchmarks.
-
-The prototype slider bridge starts the native executable, reads a project and
-exchanges JSON per update. That took roughly 396–415 ms, followed by 244–266 ms
-background mesh/collision preparation and a 14–16 ms main-thread installation.
-Persistent interfaces and incremental updates are required; this process bridge
-is not the production design. Painting in the trial is a disposable UV diagnostic
-and bypasses the actual layer compositor and tablet/brush libraries.
-
-Both bases' native render vertices and explicit picking triangles matched exactly
-before/after facial edits. Packed-normal dot products exceeded 0.9999997.
-Godot's `Mesh.get_faces()`/triangle-mesh convenience cache rounded positions;
-explicit raw picking triangles avoided that precision loss. Preserve this lesson
-and independently verify the pinned source behavior before choosing an API.
+The [Linux build guide](STANDALONE.md) uses the public Godot revision recorded
+in [upstream.json](../upstream.json). The [reference harness](FIRST_BUILD.md)
+generates its own PBR scene and compares stock Godot with libforward. The
+[synthetic deformation test](STANDALONE.md#deformation-and-vulkan-image-handoff)
+checks float32 positions and packed shading attributes.
 
 ## Architecture boundary
 
@@ -60,9 +17,9 @@ A rendering scene is still needed: instances, lights, cameras, transforms, bound
 visibility and resource lifetimes. Retain the rendering scenarios, culling and
 render-pass machinery initially; replacing them is a separate substantial task.
 
-Zig owns actors, clothing, props, parenting, animation, project files and authored
-layers. It supplies resolved world transforms, bone matrices, morph weights and
-changed texture regions. The renderer consumes those through a narrow ABI.
+The host owns hierarchy, animation and authored data. It supplies resolved
+world transforms, bone matrices, morph weights and changed texture regions
+through the C ABI.
 
 Initial implementation can remain C++ with a C ABI. Independent ownership/builds
 come first. Assess an incremental Zig port later rather than attempting a
@@ -136,15 +93,8 @@ Node, project filesystem assumptions or script callbacks should cross the ABI.
   establish GPU performance; raster/path-tracing differences must be disclosed.
 - Test repeated initialization/shutdown and resource release. Keep new work
   committed, with honest milestone status and reproducible commands.
-- Use procedural/synthetic public fixtures. The user's UMA models and `.cerb`
-  snapshots stay local unless separately authorized for publication.
-
-## Explicitly outside this initial project slice
-
-Menchie Maker's UI rewrite, layer overflow menus, preset tint fixes, CPU layer
-compositor optimizations, CNN training, animation timeline/curve editor, and a full
-Godot-to-Zig port. Preserve the original application's renderer while extraction
-is evaluated. Those workstreams can integrate through the eventual ABI.
+- Use reproducible synthetic fixtures for public tests. Optional asset-driven
+  examples take user-supplied models.
 
 ## Primary references
 

@@ -21,16 +21,29 @@ coverage. This path lets the host grade the lit scene and composite a backdrop.
 
 ## Build and run
 
-Use Linux x86-64 with GCC, Python 3.9 or later, GNU binutils and a Vulkan
-loader with a hardware ICD. Set `src` to the pinned source checkout and
-install SCons 4.10.1 there using the
-[first-build instructions](FIRST_BUILD.md). From this repository root, run:
+Use Linux x86-64 with Git, GCC (including `g++`), Python 3.9 or later with
+`venv` and pip, GNU binutils, and a Vulkan loader with a hardware driver.
+Run these commands from the libforward checkout in the same shell. They
+fetch the public Godot source recorded in [upstream.json](../upstream.json),
+install SCons in an isolated environment, and build and test the renderer.
 
 ```sh
-renderer_out=$(mktemp -d /tmp/scoundrill-renderer-build.XXXXXX)
-python3 tools/build_standalone.py --source "$src" --scons "$src/.venv/bin/scons" \
+work=$(mktemp -d /tmp/libforward-build.XXXXXX)
+src="$work/godot"
+renderer_out="$work/renderer"
+git init -q "$src"
+git -C "$src" fetch --depth=1 https://github.com/godotengine/godot.git refs/tags/4.7.2-stable
+git -C "$src" checkout -q --detach FETCH_HEAD
+test "$(git -C "$src" rev-parse HEAD)" = ed1daf0bf001b61586d9930840f2f1394092c079
+
+python3 -m venv "$work/venv"
+"$work/venv/bin/python" -m pip install 'scons==4.10.1'
+python3 tools/build_standalone.py --source "$src" --scons "$work/venv/bin/scons" \
   --output "$renderer_out" --test
 ```
+
+The smoke test creates its own geometry and runs without a display server.
+Keep `work`, `src` and `renderer_out` set for the examples below.
 
 The build produces `libscoundrill_renderer.so`. Use it with the
 [C header](../standalone/scoundrill_rd.h). The build verifies the source pin,
@@ -128,8 +141,8 @@ selected writes and exercises a missing vertex allocation and a failed initial
 staging map during reconstruction. It uses a scratch library, with no fault controls in production.
 
 ```sh
-python3 tools/check_mesh_upload_failures.py --source "$godot_source" \
-  --build "$renderer_out" --output "$fault_out"
+python3 tools/check_mesh_upload_failures.py --source "$src" \
+  --build "$renderer_out" --output "$work/fault-test"
 ```
 
 This covers observable staging errors and missing buffer handles. A successful
@@ -231,8 +244,9 @@ submits, allowing the library to wait for that queue before editing, rendering,
 or destroying the scene. This is a synchronous same-device copy path. The X11
 test below uses the same lease to blit into a host-owned swapchain.
 
-Build both authoring tests with Zig 0.16 and the Vulkan loader development
-headers. Set `renderer_out` to the standalone build directory.
+Build the authoring hosts with Zig 0.16 and the Vulkan loader development
+headers. The `deformation` host generates its own analytical mesh. The
+optional `character` host takes a user-supplied fixture.
 
 ```sh
 for host in deformation character; do
@@ -251,11 +265,12 @@ weights. The consumer image matched all 76,800 RGB pixels. The test also
 checks that the lease prevents render, resize and device destruction, and
 that rendering can resume after release.
 
-For the local workload, use a GLB or VRM with embedded base colors, a skinned
-body with indexed triangles sharing vertex streams, and a named jaw morph.
+For the optional character workload, supply your own GLB or VRM with embedded
+base colors, a skinned body with indexed triangles sharing vertex streams, and
+a named jaw morph. Use a file you have permission to use.
 The preparer uses NumPy and Pillow. Defaults select `Body`, `head` and
 `jawOpen`. It accepts overrides via `--body`, `--joint` and `--morph`.
-Keep the derived mesh and texture data in the private scratch directory.
+The preparer writes the derived mesh and textures to the scratch directory.
 
 ```sh
 fixture_root=$(mktemp -d /tmp/scoundrill-local-character.XXXXXX)
@@ -287,7 +302,7 @@ destination formats. It reuses the swapchain images directly, with no
 intermediate host image or pixel readback.
 
 Build with the XCB and Vulkan loader development packages. Run on an active
-X11 desktop with the same private fixture prepared above.
+X11 desktop with the GLB or VRM fixture you prepared above.
 
 ```sh
 zig build-exe tests/authoring/live_character.zig tests/authoring/xcb_viewport.c \
