@@ -1,6 +1,6 @@
-# Standalone Linux Forward+
+# Building libforward on Linux
 
-The native library builds the pinned Godot Vulkan RenderingDevice and
+libforward builds the pinned Godot Vulkan RenderingDevice and
 Forward+ compositor into a shared object. The C host creates the context,
 scene, camera, mesh, material and render target from inside that library.
 It rasterizes a synthetic triangle into a 96 × 96 offscreen image and verifies
@@ -32,7 +32,7 @@ python3 tools/build_standalone.py --source "$src" --scons "$src/.venv/bin/scons"
   --output "$renderer_out" --test
 ```
 
-Use `libscoundrill_renderer.so` with the
+The build produces `libscoundrill_renderer.so`. Use it with the
 [C header](../standalone/scoundrill_rd.h). The build verifies the source pin,
 applies the extraction patches to the scratch checkout, compiles selected
 object targets and reverses the patches when done. It links with undefined

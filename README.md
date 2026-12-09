@@ -1,8 +1,12 @@
-# Scoundrill Godot renderer extraction
+# libforward
 
-Extract Godot's Forward+ renderer into an independently built, tested library
-with a small C ABI usable from Zig. The repository name intentionally follows
-`scoundrill-gadot-extraction`.
+libforward extracts Godot's Forward+ renderer into an independently built
+and tested library with a small C ABI usable from Zig.
+
+```sh
+git clone https://github.com/LynnColeArt/libforward.git
+cd libforward
+```
 
 **Status: the Zig host recreates the stock PBR reference through the public C
 ABI and matches both 640 × 640 captures pixel for pixel on the RTX 4070.
