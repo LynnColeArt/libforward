@@ -10,4 +10,4 @@ notices. Godot's third-party components have additional notices in its
 the dependency closure is selected.
 
 The MIT license for this repository covers new project material; it does not
-relicense upstream components, Cerebus code, character models or external assets.
+relicense upstream components, third-party application code, character models or external assets.

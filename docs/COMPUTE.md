@@ -33,7 +33,7 @@ compilations print compiler diagnostics to stderr, and reflection mismatches
 print the observed binding and push-constant layout. Diagnostics are disabled
 when the variable is absent; return codes and the ABI are unchanged.
 
-Build the library with the existing pinned-source build procedure, then run:
+Build the library using the [standalone build guide](STANDALONE.md), then run:
 
 ```sh
 zig build-exe standalone/compute_smoke.zig -O ReleaseSafe -lc -I standalone \
@@ -60,10 +60,7 @@ input-to-visible latency. See the synthetic [hardware log](../tests/compute/hard
 The separate existing editing smoke still passes camera/texture/resource tests at
 640×640, 1280×720 and 1920×1080 on the NVIDIA RTX 4070.
 
-This proves a resource path for a future GPU compositor. It does not implement
-Actamorph's layer graph, recovered brushes, dirty-tile history, Apply/Cancel,
-persistence or GPU presentation. It must not be advertised as real-character
-editing performance. The current frame lease still synchronizes and its release
-waits the queue idle; replacing that with an asynchronous presentation contract
-remains separate work. No Khronos validation layer is installed on this host;
-hardware checks and API rejection tests are not validation-layer qualification.
+The test covers compute resource management and synthetic rendering. The
+host implements editing features and persistence. The synchronous frame lease
+waits for the queue to become idle at release. The recorded hardware checks
+ran without Khronos validation layers.

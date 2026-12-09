@@ -7,7 +7,10 @@ stock reference captures on the RTX 4070.
 ## Run the stock scene
 
 Use the official Godot 4.7.2 Linux x86-64 executable, Python 3.9 or later,
-Xvfb with xauth, and a hardware Vulkan driver. Run from the repository root:
+Xvfb with xauth, and a hardware Vulkan driver. Download the executable from
+the public release and verify the archive against its SHA-512 checksum. [Godot 4.7.2 release](https://github.com/godotengine/godot/releases/tag/4.7.2-stable)
+
+Run from the repository root.
 
 ```sh
 ref_out=$(mktemp -d /tmp/scoundrill-reference-results.XXXXXX)
@@ -48,9 +51,9 @@ to that clear probe. They do not measure the Forward+ view.
 
 ## Compare the public ABI with stock Godot
 
-Build the [standalone library](STANDALONE.md), run the stock reference above
-and install Pillow in the Python environment running the comparison. Set
-`renderer_out` to the standalone build directory:
+Build the [standalone library](STANDALONE.md), run the stock reference above,
+and install Zig 0.16 and Pillow. Set `renderer_out` to the standalone build
+directory.
 
 ```sh
 zig build-exe tests/reference/public_host.zig -I standalone -L "$renderer_out" \
