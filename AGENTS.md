@@ -1,6 +1,6 @@
 # Repository instructions
 
-- This is a standalone repository at `~/projects/scoundrill-gadot-extraction`, not a worktree of Cerebus.
+- This standalone repository is checked out at `~/projects/libforward` and maintained independently of Cerebus.
 - Do not create worktrees under `~/projects`. Use `~/work-trees` or `/tmp` and remove them when finished.
 - Never leave your work uncommitted. Preserve work made by other sessions.
 - Read `docs/ENGINEERING_HANDOFF.md` before changing the architecture.
